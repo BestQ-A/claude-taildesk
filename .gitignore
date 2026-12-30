@@ -1,0 +1,6 @@
+client/bin/
+client/obj/
+**/__pycache__/
+*.pyc
+*.tmp
+.vs/

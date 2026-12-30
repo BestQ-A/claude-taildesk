@@ -1,0 +1,195 @@
+using System.IO;
+using System.Text.Json;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Threading;
+
+namespace ClaudeTailDesk;
+
+public partial class MainWindow
+{
+    async Task CheckClientDataPaths()
+    {
+        phase="client_data_paths";
+        const string variable="CLAUDE_TAILDESK_DATA_DIR";
+        string? saved=Environment.GetEnvironmentVariable(variable);
+        string fallback=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"ClaudeTailDesk");
+        var temp=Directory.CreateTempSubdirectory("taildesk-");
+        string root=Path.Combine(temp.FullName,"client data");
+        bool Uses(string directory)=>HostProfiles.DefaultPath==Path.Combine(directory,"hosts.json")&&
+            ViewPreferences.DefaultPath==Path.Combine(directory,"view.json")&&
+            ClientDataPaths.BrowserFolder==Path.Combine(directory,"WebView2");
+        try
+        {
+            Environment.SetEnvironmentVariable(variable,null);
+            Expect("host_data_default",Uses(fallback));
+            foreach(var bad in new[]{"","  ","relative",@".\data",root[..2]+"relative",root+"\n",root+"\u007f",root+"*"})
+            {
+                Environment.SetEnvironmentVariable(variable,bad);
+                Expect("host_data_invalid_override",Uses(fallback));
+            }
+            Environment.SetEnvironmentVariable(variable,root);
+            Expect("host_data_override",Uses(root)&&!Directory.Exists(root));
+            var defaults=new HostProfiles(profiles.Hosts);
+            defaults.Save();
+            Expect("host_data_roundtrip",File.Exists(Path.Combine(root,"hosts.json"))&&
+                ViewPreferences.Load().SetFont(19)&&File.Exists(Path.Combine(root,"view.json"))&&
+                ViewPreferences.Load().FontSize==19&&Uses(root));
+
+            string other=Path.Combine(temp.FullName,"explicit.json");
+            profiles.With([],null).Save(other);
+            var (path,_)=HostOptions(["--hosts-file",other]);
+            Expect("host_data_explicit_file",path==other&&HostOptions(["--hosts-file="+other]).Path==other&&
+                (await HostProfiles.LoadAsync(path)).Hosts.Count==0&&(await HostProfiles.LoadAsync()).Hosts.Count==defaults.Hosts.Count&&
+                Uses(root));
+
+            // Exercise both an ancestor and the final entries without requiring symlink privileges.
+            foreach(string link in new[]{temp.FullName,root,HostProfiles.DefaultPath,ViewPreferences.DefaultPath,ClientDataPaths.BrowserFolder})
+            {
+                FileAttributes Probe(string entry)
+                {
+                    if(entry.StartsWith(link+Path.DirectorySeparatorChar,StringComparison.OrdinalIgnoreCase))
+                        throw new InvalidOperationException("Probed through a reparse point");
+                    if(entry==link)return FileAttributes.ReparsePoint|
+                        (entry.EndsWith(".json")?FileAttributes.Normal:FileAttributes.Directory);
+                    return File.GetAttributes(entry);
+                }
+                Expect("host_data_reparse_guard",ClientDataPaths.Resolve(root,Probe)==fallback);
+            }
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable(variable,saved);
+            temp.Delete(recursive:true);
+        }
+    }
+
+    async Task CheckHostIsolation()
+    {
+        await CheckClientDataPaths();
+        phase="host_switch";
+        var first=profiles.Hosts[0];
+        var second=profiles.Hosts[1];
+        var item=chosen!;
+        var id=item.Id;
+        int epoch=hostGeneration;
+        var menu=BuildHostMenu();
+        Expect("host_quick_menu",menu.Items.Count==5&&menu.Items[0] is MenuItem {IsChecked:true}&&
+            menu.Items[1] is MenuItem {IsChecked:false}&&menu.Items[4] is MenuItem {IsEnabled:true});
+        Expect("host_header_identity",HostNameLabel.Text==first.DisplayName&&TransportBadge.Text.Contains("直连")&&
+            Network.Text.Contains("第三方 Code")&&Title==first.DisplayName+" · Claude 会话 2.0");
+        Expect("host_switch_initial_draft",LocalText()==Example&&drafts[id]==Example&&staged[id]==Example);
+        bool Refused()=>!BindHost(second)&&ActiveHost==first&&hostGeneration==epoch&&chosen==item&&LocalText()==Example;
+        locking=true;Toggle();
+        Expect("host_switch_send_blocked",!HostSwitcher.IsEnabled&&Refused());
+        locking=false;
+        pendingTexts[id]=Example;
+        Expect("host_switch_pending_blocked",Refused());
+        pendingTexts.Clear();
+        attempts[id]=MockAttempt;
+        Expect("host_switch_attempt_blocked",Refused());
+        ShowDelivery(id,"conflict");
+        Expect("host_switch_active_conflict_blocked",blocked.Contains(id)&&Refused());
+        attempts.Clear();
+        Expect("host_historical_conflict_session_only",blocked.Contains(id)&&!HostSwitchBlocked);
+        ShowDelivery(id,"none");
+        window=SimulatedWindow();window.Logon=true;
+        Expect("host_switch_lock_screen_blocked",Refused());
+        window.Logon=false;
+        stageUnknown.Add(id);
+        Expect("host_switch_unknown_draft_blocked",Refused());
+        stageUnknown.Clear();
+        Toggle();
+        var slow=new TaskCompletionSource<JsonElement>(TaskCreationOptions.RunContinuationsAsynchronously);
+        await OpenHtml(DemoHtml);
+        var oldUrl=webHost.CurrentUrl!;
+        var proxy=webServer;
+        delayedWorkspace=(op,_)=>op=="fs_read"?slow.Task:null;
+        var oldFile=ShowFile("first-only.md");
+        delayedList=new(TaskCreationOptions.RunContinuationsAsynchronously);
+        var oldList=Run("A",()=>Refresh());
+        Expect("host_delayed_reads_started",!oldFile.IsCompleted&&!oldList.IsCompleted&&busy&&oldUrl!=null);
+        var response=delayedList;
+        delayedList=null;delayedWorkspace=null;
+        window=SimulatedWindow();
+        var snapshot=window;
+        Expect("host_switch_atomic_generation",BindHost(second)&&hostGeneration==epoch+1&&!IsCurrentHost(epoch)&&
+            !busy&&!connected&&window==null&&chosen==null&&all.Count==0&&Sidebar.Items.Count==0&&turns.Count==0);
+        Expect("host_switch_workspace_reset",!ReferenceEquals(webServer,proxy)&&proxy.LoopPrefix==null&&
+            webServer.LoopPrefix==null&&WebAddress.Text==""&&webHost.CurrentUrl==null&&filePath==""&&
+            FilePreview.Child==null&&directories.Count==0&&GitBranch.Text==""&&rootHash=="");
+        Expect("host_draft_bucket_empty",drafts.Count==0&&staged.Count==0&&LocalText()==""&&!Draft.CanUndo&&HasUnsaved);
+        await Run("B",()=>Refresh());
+        await InspectSession(all.Single(s=>s.Id==id));
+        Expect("host_same_session_isolated",Listed&&Draft.Text==""&&!Draft.CanUndo&&
+            !staged.ContainsKey(id)&&!SubmitOriginal.IsEnabled&&window==null&&HostName==second.DisplayName&&
+            SourceLabel=="官方 Code"&&TransportBadge.Text.Contains("中继")&&!Title.Contains(first.DisplayName));
+        ChangeDraft("draft B");
+        await OpenHtml(DemoHtml);
+        var url=webHost.CurrentUrl;
+        Expect("host_proxy_capability_rotated",url!=null&&url!=oldUrl&&WebAddress.Text==HostName+" / "+DemoHtml&&
+            !WebPreviewPolicy.IsAllowedNavigationUrl(oldUrl!,webServer.LoopPrefix)&&
+            await webServer.PreflightAsync(oldUrl!)=="invalid_path");
+        slow.SetResult(JsonSerializer.SerializeToElement(new{kind="text",content="old"}));
+        response.SetResult(new Reply{Error="host"});
+        await Task.WhenAll(oldList,oldFile);
+        Expect("host_stale_callbacks_discarded",connected&&Listed&&all.Count>0&&chosen?.Id==id&&LocalText()=="draft B"&&
+            !ReferenceEquals(snapshot,window)&&filePath==""&&FilePreview.Child==null&&webHost.CurrentUrl==url&&networkFailure=="");
+        await SwitchHost(first);
+        await InspectSession(all.Single(s=>s.Id==id));
+        Expect("host_draft_bucket_restores_only_owner",LocalText()==Example&&!Draft.CanUndo&&staged[id]==Example&&
+            window==null&&!SubmitOriginal.IsEnabled);
+        var unpinned=second with{ExpectedComputerName=null};
+        await SwitchHost(unpinned);
+        await InspectSession(all.Single(s=>s.Id==id));
+        int start=simulatedCalls.Count;
+        Press(Check);
+        Expect("host_unpinned_read_only",connected&&pageOk&&LocalText()=="draft B"&&WriteProtection=="host_unpinned"&&
+            !CanControl(chosen!)&&window==null&&simulatedCalls.Skip(start).SequenceEqual(["list","read"])&&
+            (await Request(new{action="check"})).Error=="host_unpinned");
+        await SwitchHost(second with{AllowedDesktopVersions=["1.2.3"]});
+        await InspectSession(all.Single(s=>s.Id==id));
+        Expect("host_version_read_only",WriteProtection=="version_unsupported"&&Network.Text.Contains("版本只读")&&
+            RemoteInfo.Text.Contains(HostProfile.DefaultDesktopVersion)&&!CanControl(chosen!)&&
+            (await Request(new{action="draft"})).Error=="version_unsupported");
+        Expect("host_identity_disagreement",!ApplyListIdentity(new(){Host="different",Source=selectedSource,SourcePath=selectedSource}));
+        var auto=second with{SessionSource="auto",AllowedDesktopVersions=["32.1"]};
+        Expect("host_auto_concrete_source",BindHost(auto)&&ApplyListIdentity(new(){
+            Host=auto.ExpectedComputerName!,Source="claude-official",SourcePath="claude-official",
+            RunningVersion="32.1",AllowedVersionMatch=true})&&selectedSource=="claude-official"&&WriteProtection==null&&
+            !ApplyListIdentity(new(){Host=auto.ExpectedComputerName!,Source="claude-3p",SourcePath="claude-3p"}));
+        using var doc=JsonDocument.Parse(Connection.Encode(auto,selectedSource,new{action="prepare",expectedHost="other",sessionSource="../",allowedVersions=new[]{"0.0"}}));
+        var envelope=doc.RootElement;
+        Expect("host_profile_overrides_request",envelope.GetProperty("expectedHost").GetString()==auto.ExpectedComputerName&&
+            envelope.GetProperty("sessionSource").GetString()==selectedSource&&envelope.GetProperty("allowedVersions")[0].GetString()=="32.1");
+        var p=new ViewPreferences(hostId:first.Id);
+        p.TogglePin(id);p.SetNodeCollapsed(id,true);
+        p.BindHost(second.Id);
+        bool privateKeys=!p.IsPinned(id)&&p.NodeCollapsed(id)==null;
+        p.SetNodeCollapsed(id,false);
+        p.BindHost(first.Id);
+        Expect("host_preferences_scoped",privateKeys&&p.IsPinned(id)&&p.NodeCollapsed(id)==true);
+        Expect("host_cli_options",HostOptions(["--host",second.Id,"--hosts-file=example.json"]).Selector==second.Id&&
+            HostOptions(["--host="+first.SshTarget]).Selector==first.SshTarget);
+        foreach(string[] bad in new string[][]{["--host"],["--host","--help"],["--host=-p1"],["--host","x","--host","y"]}){
+            bool rejected=false;
+            try{HostOptions(bad);}catch(ArgumentException){rejected=true;}
+            Expect("host_cli_invalid_never_falls_back",rejected);
+        }
+        var confirm=new ActionDialog("send",item,Example,host:HostName,context:HostContext);
+        Expect("host_confirmation_identifies_active_source",confirm.Project.Text.Contains(second.DisplayName)&&
+            confirm.Project.Text.Contains("官方 Code")&&confirm.Project.Text.Contains("Tailscale")&&confirm.No.IsDefault);
+        confirm.Close();
+        await SwitchHost(null);
+        Expect("host_first_run_guidance",Title=="Claude TailDesk · 跨机工作台 2.0"&&HostName=="Claude TailDesk"&&AddFirstHost.IsVisible&&
+            EmptyTitle.Text.Contains("第一台")&&!RefreshButton.IsEnabled&&HostSwitcher.IsEnabled);
+        SetInspector(false);collapsed=false;
+        await SwitchHost(first with{DisplayName=new string('测',48)});
+        Width=740;Height=530;
+        await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
+        LayoutWindow();UpdateLayout();
+        Expect("host_narrow_header_no_overlap",Rail.IsVisible&&HostNameLabel.Text.Length==48&&
+            FitsWithin(Rail,HostSwitcher,RefreshButton,Search,Network,Sidebar,Help)&&
+            FitsWithin(HostSwitcher,HostNameLabel,TransportBadge,NetDot));
+    }
+}

@@ -1,0 +1,72 @@
+# Claude TailDesk
+
+Claude TailDesk 是一个 Windows 跨机工作台，通过 SSH 阅读另一台 Windows 电脑的 Claude Desktop Code 会话、转录与工作区。初次连接保持只读。可使用 Tailscale 找到在线节点，也支持常规 SSH 或局域网。项目仓库为 [BestQ-A/claude-taildesk](https://github.com/BestQ-A/claude-taildesk)。
+
+Claude TailDesk is a Windows companion for reading Claude Desktop Code sessions and workspaces on trusted Windows hosts over OpenSSH, with optional Tailscale discovery. The project repository is [BestQ-A/claude-taildesk](https://github.com/BestQ-A/claude-taildesk).
+
+## 上手 / Quick start
+
+1. 本机准备 Windows、OpenSSH Client 和 .NET 10 Desktop Runtime。WebView2 Runtime 用于嵌入式网页预览。自行编译请安装 .NET 10 SDK，仓库脚本使用 PowerShell 7。
+2. 在远端准备 Windows OpenSSH Server、Python 3.10+、Claude Desktop。Git 用于变更视图，PowerShell 7 用于原窗口交互。远端用运行 Claude 的 Windows 账号接受 SSH。
+3. 使用 Tailscale 时，将两台电脑加入同一 tailnet，限定其访问策略与 Windows 入站防火墙，并人工核对 SSH 主机密钥。也可直接复用可信的 `~/.ssh/config` 别名。
+4. 在「管理主机与 Tailscale」中选择或添加主机，运行「一键体检」。预期电脑名填写远端系统报告的 `COMPUTERNAME`。选择自动会话源，或明确指定第三方版、官方版。
+
+[Windows OpenSSH 和 Tailscale 配置手册](docs/TAILSCALE_SETUP.md)
+
+```powershell
+dotnet publish client/ClaudeTailDesk.csproj -c Release -o artifacts/client
+Start-Process ./artifacts/client/ClaudeTailDesk.exe
+pwsh -File scripts/doctor.ps1 -Target workstation-a -ExpectedHost WORKSTATION-A -Json
+```
+
+使用 `--host <id-or-ssh-target>` 可直接定位目标。草稿按主机和会话保存在进程内，置顶和折叠偏好使用作用域哈希键。
+
+### 数据目录 / Data directory
+
+默认主机配置文件为 `%LOCALAPPDATA%\ClaudeTailDesk\hosts.json`。界面偏好 `view.json` 和浏览器数据目录 `WebView2` 与它同级。
+
+- 设置 `CLAUDE_TAILDESK_DATA_DIR` 可同时更改上述三项的根目录。请使用本地盘上的绝对路径。空值、相对路径、网络路径、含控制字符或经过重解析点的路径会回退到默认目录。
+- `--hosts-file=<path>` 优先级最高，仅指定主机配置文件。
+- 远端回执保存在远端用户的 `%LOCALAPPDATA%\ClaudeTailDesk` 下。第三方版使用 `receipts`，官方版使用 `receipts-official`。升级时请在各台电脑上手动迁移需保留的数据。
+
+The client stores `hosts.json`, `view.json`, and `WebView2` user data under `%LOCALAPPDATA%\ClaudeTailDesk` by default. To move all three, set `CLAUDE_TAILDESK_DATA_DIR` to an absolute path on a local drive. Empty or relative values, network paths, control characters, and reparse points cause a fallback to the default directory. An explicit `--hosts-file=<path>` takes priority for the host configuration only.
+
+On each remote host, receipts are stored under that user's `%LOCALAPPDATA%\ClaudeTailDesk` in `receipts` for `claude-3p` and `receipts-official` for `claude-official`. When upgrading, migrate any data you want to keep manually on each computer.
+
+## 功能 / Features
+
+- 会话树支持筛选、置顶、独立折叠、父子跳转、分页和正文查找。官方及第三方 Code 会话均可读取。
+- 助手 Markdown 支持富文本、代码块、表格和安全链接。右侧工作区可浏览受限文件目录、Git 变更、网页预览与会话概览。
+- 原窗口交互需要固定远端电脑名、允许的 Desktop 运行版本和明确的用户动作。最终提交需要一次性确认。存在待核实内容时，主机切换与重发保持锁定。
+
+```mermaid
+flowchart LR
+    T["Tailscale 发现"] --> C["WPF 和主机配置"]
+    F["本机 SSH config"] --> C
+    C --> S["OpenSSH · 严格主机密钥校验"]
+    S --> R["远端 Python 读取器"]
+    R --> D["Claude 会话和工作区"]
+    R -->|显式核对与确认| U["远端原窗口守卫"]
+    C --> W["本机环回代理与 WebView2"]
+```
+
+[架构与信任边界](docs/ARCHITECTURE.md)
+
+## 验证 / Verification
+
+```powershell
+python -B -m unittest discover -s tests -v
+pwsh -File tests/button.ps1 -OutDir checks/local
+pwsh -File tests/host-guards.ps1 -OutDir checks/local
+pwsh -File scripts/doctor.ps1 -Offline -Json
+pwsh -File scripts/export-oss-repo.ps1 -CheckOnly
+dotnet build client/ClaudeTailDesk.csproj -c Release
+```
+
+应用提供 `--self-test` 离线验收和 `--sample` 合成样本。可用 `--out-dir checks/local` 指定输出，并用 `--check --host workstation-a` 验收只读真机连接。整机验收要求目标具有层级会话和可读工作区。自动源模式在一次体检后检查存在的两个逻辑源，并验证至少一个源的 Git 工作区。显式指定会话源时，仅访问所选源的会话。
+
+维护者可在拥有冻结历史证据的完整工作树运行 `pwsh -File scripts/verify-release.ps1 -Version 2.0.1 -SkipLive` 做离线发布验收。真机验收时，用 `-Host workstation-a` 指定目标并省略 `-SkipLive`。公开源代码导出排除私有历史产物、工作记录及真机证据，公开 CI 执行源代码和离线守卫检查。运行 `pwsh -File scripts/export-oss-repo.ps1` 可在版本化发布子目录生成公开树和附带 SHA-256 清单的 `claude-taildesk-2.0.1-source.zip`。
+
+## 许可 / License
+
+项目使用 [MIT 许可](LICENSE)。Claude、Windows、WebView2 和 Tailscale 由各自的权利人提供，本项目是独立社区工具。

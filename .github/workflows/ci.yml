@@ -1,0 +1,35 @@
+name: Windows CI
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+      - name: Python unit tests
+        run: python -B -m unittest discover -s tests -v
+      - name: Offline button and host guards
+        run: |
+          $reports = Join-Path $env:RUNNER_TEMP 'claude-taildesk-guards'
+          ./tests/button.ps1 -OutDir $reports
+          ./tests/host-guards.ps1 -OutDir $reports
+      - name: Public source privacy gate
+        run: ./scripts/export-oss-repo.ps1 -CheckOnly
+      - name: Release build
+        run: dotnet build client/ClaudeTailDesk.csproj -c Release --nologo

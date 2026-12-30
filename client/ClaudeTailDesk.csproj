@@ -1,0 +1,23 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net10.0-windows</TargetFramework>
+    <UseWPF>true</UseWPF>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <AssemblyName>ClaudeTailDesk</AssemblyName>
+    <RootNamespace>ClaudeTailDesk</RootNamespace>
+    <Version>2.0.1</Version>
+    <ApplicationIcon>app.ico</ApplicationIcon>
+    <Product>Claude TailDesk · 跨机工作台</Product>
+    <Description>通过 SSH 阅读和核对远端 Claude 会话</Description>
+    <NuGetAudit>false</NuGetAudit>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="Microsoft.Web.WebView2" Version="1.0.4443.33" />
+    <Resource Include="app.ico" />
+    <EmbeddedResource Include="../remote/reader.py" LogicalName="TailDesk.Reader" />
+    <EmbeddedResource Include="../remote/interactive.ps1" LogicalName="TailDesk.Host" />
+    <EmbeddedResource Include="../remote/window.ps1" LogicalName="TailDesk.UI" />
+  </ItemGroup>
+</Project>

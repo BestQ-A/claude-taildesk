@@ -1,0 +1,43 @@
+<Window x:Class="ClaudeTailDesk.ActionDialog" xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" Title="Claude TailDesk" Icon="app.ico"
+        Width="554" Height="470" MinWidth="430" MinHeight="275" ResizeMode="CanResize"
+        WindowStartupLocation="CenterOwner" Background="White" ShowInTaskbar="False" UseLayoutRounding="True"
+        FontFamily="Segoe UI, Microsoft YaHei UI" FontSize="13" Foreground="#202D33" TextOptions.TextFormattingMode="Display">
+  <Window.Resources>
+    <ResourceDictionary><ResourceDictionary.MergedDictionaries>
+      <ResourceDictionary Source="Theme.xaml"/>
+    </ResourceDictionary.MergedDictionaries></ResourceDictionary>
+  </Window.Resources>
+  <Border Background="White" Padding="24,21,24,20">
+  <Grid>
+    <Grid.RowDefinitions>
+      <RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/>
+      <RowDefinition Height="*"/><RowDefinition Height="Auto"/>
+    </Grid.RowDefinitions>
+    <DockPanel>
+      <Border CornerRadius="10" Background="#E5F3F0" Height="36" Width="36" Margin="0,0,12,0">
+        <TextBlock x:Name="Mark" Text="&#xE8BD;" FontFamily="{StaticResource Icons}" Foreground="{StaticResource Accent}"
+                   FontSize="18" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+      </Border>
+      <TextBlock x:Name="Prompt" FontSize="19" FontWeight="SemiBold" TextWrapping="Wrap" VerticalAlignment="Center"/>
+    </DockPanel>
+    <StackPanel Grid.Row="1" x:Name="Target" Margin="0,17,0,0">
+      <TextBlock x:Name="TargetTitle" FontSize="15" FontWeight="SemiBold" TextTrimming="CharacterEllipsis"/>
+      <TextBlock x:Name="Project" Foreground="#4C6763" TextWrapping="Wrap" Margin="0,4,0,0"/>
+      <TextBlock x:Name="Identifier" FontFamily="Consolas" FontSize="12" Foreground="#5E6B72" Margin="0,5,0,0"/>
+    </StackPanel>
+    <TextBlock x:Name="Description" Grid.Row="2" TextWrapping="Wrap" LineHeight="21" Margin="0,14,0,13" Foreground="#445458"/>
+    <Border x:Name="PreviewBorder" Grid.Row="3" CornerRadius="9" BorderThickness="1" BorderBrush="#DDE6E5" Background="#F6F9F8" Padding="13,11,6,11">
+      <TextBox x:Name="Preview" AutomationProperties.Name="完整正文" IsReadOnly="True" IsUndoEnabled="False" FontSize="14" TextBlock.LineHeight="23"
+               TextWrapping="Wrap" AcceptsReturn="True" VerticalScrollBarVisibility="Auto" IsTabStop="False"/>
+    </Border>
+    <DockPanel Grid.Row="4" Margin="0,17,0,0">
+      <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
+        <Button x:Name="No" IsCancel="True" IsDefault="True" Content="取消" Padding="16,8" MinWidth="86"/>
+        <Button x:Name="Yes" Style="{StaticResource Primary}" Click="Approve" Content="确认" Margin="10,0,0,0"/>
+      </StackPanel>
+      <TextBlock x:Name="Countdown" Foreground="#915026" VerticalAlignment="Center" TextWrapping="Wrap" FontSize="12"/>
+    </DockPanel>
+  </Grid>
+  </Border>
+</Window>
