@@ -6,11 +6,9 @@ using System.Windows.Media;
 
 namespace ClaudeTailDesk;
 
-internal sealed record HostSourceReport(bool Exists, int Count);
-
 internal sealed record HostDoctorReport(
     string? Error=null, string ComputerName="", bool? ExpectedHostMatch=null,
-    string PythonVersion="", string OsPlatform="", IReadOnlyDictionary<string,HostSourceReport>? Sources=null,
+    string PythonVersion="", string OsPlatform="", IReadOnlyDictionary<string,HostSourceInfo>? Sources=null,
     string SelectedSource="", string[]? DesktopVersions=null, bool AllowedVersionMatch=false,
     bool GitAvailable=false, bool PowershellAvailable=false, string RunningVersion="", string ActualHost="");
 

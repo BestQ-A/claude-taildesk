@@ -7,6 +7,8 @@ using System.Text.RegularExpressions;
 
 namespace ClaudeTailDesk;
 
+public sealed record HostSourceInfo(bool Exists, int Count);
+
 internal sealed record HostProfile(
     string Id, string DisplayName, string SshTarget, string? User=null, int? Port=null,
     string? ExpectedComputerName=null, string SessionSource="auto", string Transport="ssh",

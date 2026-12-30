@@ -46,7 +46,7 @@ internal static class HostModelChecks
 
     static HostDoctorReport SampleReport(HostProfile host) => new(
         ComputerName:host.ExpectedComputerName ?? "", ExpectedHostMatch:!string.IsNullOrEmpty(host.ExpectedComputerName),
-        PythonVersion:"3.13.2", OsPlatform:"Windows", Sources:new Dictionary<string,HostSourceReport>
+        PythonVersion:"3.13.2", OsPlatform:"Windows", Sources:new Dictionary<string,HostSourceInfo>
         {
             ["claude-3p"]=new(true, 8), ["claude-official"]=new(true, 3)
         }, SelectedSource:host.SessionSource, DesktopVersions:[HostProfile.DefaultDesktopVersion],

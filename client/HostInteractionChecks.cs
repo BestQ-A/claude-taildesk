@@ -64,6 +64,84 @@ public partial class MainWindow
         }
     }
 
+    MenuItem[] SourceEntries()=>BuildHostMenu().Items.OfType<MenuItem>().Where(i=>i.Tag is string).ToArray();
+
+    async Task CheckSourceSwitch()
+    {
+        phase="host_source_switch";
+        var saved=profiles;
+        fakeList=null;
+        await InitializeHosts(["--host","temporary.example.invalid"]);
+        var host=ActiveHost!;
+        Expect("host_source_ephemeral",ephemeralHostIds.Contains(host.Id)&&observedSources.Count==0&&
+            SavedHosts(profiles).Hosts.SequenceEqual(saved.Hosts)&&profiles.DefaultHostId==saved.DefaultHostId);
+        await Run("auto",()=>Refresh());
+        var entries=SourceEntries();
+        var wire=JsonSerializer.Deserialize<Reply>(
+            """{"sources":{"claude-3p":{"exists":true,"count":19},"claude-official":{"exists":false,"count":0}}}""",
+            new JsonSerializerOptions(JsonSerializerDefaults.Web))!;
+        Expect("host_source_summary_json",wire.Sources["claude-3p"]==new HostSourceInfo(true,19)&&
+            wire.Sources["claude-official"]==new HostSourceInfo(false,0));
+        Expect("host_source_quick_menu",entries.Length==3&&entries.All(i=>i.IsEnabled)&&
+            entries[0] is {Tag:"auto",IsChecked:true,Header:"自动检测（当前：第三方 Code）"}&&
+            entries[1] is {Tag:"claude-3p",IsChecked:false,Header:"第三方 Code（10 条）"}&&
+            entries[2] is {Tag:"claude-official",IsChecked:false,Header:"官方 Code（3 条）"}&&
+            new[]{Network.ToolTip,HostSwitcher.ToolTip}.All(t=>t is string hint&&
+                hint.Contains("第三方 Code：10 条")&&hint.Contains("官方 Code：3 条")&&hint.Contains("一键切换")));
+        await InspectSession(all[0]);
+        await OpenHtml(DemoHtml);
+        var proxy=webServer;
+        var url=webHost.CurrentUrl;
+        var original=bucket;
+        var item=chosen!;
+        var epoch=hostGeneration;
+        int calls=simulatedCalls.Count;
+        ChangeDraft(Example);
+        bool Guarded()=>alert.Contains("草稿")&&ActiveHost==host&&selectedSource=="claude-3p"&&
+            hostGeneration==epoch&&chosen==item&&profiles.Resolve(host.Id)==host&&bucket==original;
+        await SwitchSessionSource("claude-official");
+        bool local=Guarded()&&LocalText()==Example&&drafts[item.Id]==Example&&staged.Count==0;
+        ShowAlert("");
+        ChangeDraft("");
+        staged[item.Id]=Example;
+        await SwitchSessionSource("claude-official");
+        Expect("host_source_switch_draft_guard",local&&Guarded()&&drafts.Count==0&&staged[item.Id]==Example);
+        ShowAlert("");
+        ChangeDraft(Example);
+        var snapshot=window=SimulatedWindow();
+        entries[1].RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
+        var pinned=host with{SessionSource="claude-3p"};
+        Expect("host_source_auto_lock_preserves_draft",ActiveHost==pinned&&profiles.Resolve(host.Id)==pinned&&
+            !hostDrafts.ContainsKey(Endpoint(host))&&hostDrafts[Endpoint(pinned)]==original&&bucket==original&&
+            LocalText()==Example&&drafts[item.Id]==Example&&staged[item.Id]==Example&&hostGeneration==epoch&&
+            selectedSource=="claude-3p"&&connected&&window==snapshot&&chosen==item&&turns.Count>0&&
+            url!=null&&webHost.CurrentUrl==url&&webServer==proxy&&simulatedCalls.Count==calls);
+        ChangeDraft("");staged.Clear();
+        await SwitchSessionSource("invalid");
+        await SwitchSessionSource("claude-3p");
+        Expect("host_source_noop",ActiveHost==pinned&&hostGeneration==epoch&&simulatedCalls.Count==calls);
+        await SwitchSessionSource("claude-official");
+        var official=host with{SessionSource="claude-official"};
+        bool switched=ActiveHost==official&&profiles.Resolve(host.Id)==official&&selectedSource=="claude-official"&&
+            hostGeneration==epoch+1&&!hostDrafts.ContainsKey(Endpoint(pinned))&&connected&&all.Count==3&&
+            window==null&&chosen==null&&turns.Count==0&&webServer!=proxy&&proxy.LoopPrefix==null&&
+            webHost.CurrentUrl==null&&WebAddress.Text==""&&filePath==""&&FilePreview.Child==null&&rootHash==""&&
+            Network.Text.StartsWith("官方 Code")&&HostSwitcher.ToolTip.ToString()!.Contains("官方 Code")&&
+            SourceEntries()[2].IsChecked;
+        // An old, empty auto route must not pin the next list to the previous edition.
+        hostDrafts[Endpoint(host)]=new(){Source="claude-official"};
+        await SwitchSessionSource("auto");
+        Expect("host_source_quick_switch",switched&&ActiveHost==host&&profiles.Resolve(host.Id)==host&&
+            profiles.DefaultHostId==saved.DefaultHostId&&profiles.Hosts.Take(saved.Hosts.Count).SequenceEqual(saved.Hosts)&&
+            !hostDrafts.ContainsKey(Endpoint(official))&&hostGeneration==epoch+2&&selectedSource=="claude-3p"&&
+            connected&&all.Count==10&&Network.Text.StartsWith("第三方 Code")&&HostNameLabel.Text==host.DisplayName&&
+            HostSwitcher.ToolTip.ToString()!.Contains("第三方 Code")&&SourceEntries()[0].IsChecked&&
+            simulatedCalls.Skip(calls).SequenceEqual(["list","list"]));
+        profiles=saved;
+        ephemeralHostIds.Remove(host.Id);
+        hostDrafts.Remove(Endpoint(host));
+    }
+
     async Task CheckHostIsolation()
     {
         await CheckClientDataPaths();
@@ -74,14 +152,20 @@ public partial class MainWindow
         var id=item.Id;
         int epoch=hostGeneration;
         var menu=BuildHostMenu();
-        Expect("host_quick_menu",menu.Items.Count==5&&menu.Items[0] is MenuItem {IsChecked:true}&&
-            menu.Items[1] is MenuItem {IsChecked:false}&&menu.Items[4] is MenuItem {IsEnabled:true});
+        Expect("host_quick_menu",menu.Items.Count==9&&menu.Items[0] is MenuItem {IsChecked:true,IsEnabled:true}&&
+            menu.Items[1] is MenuItem {IsChecked:false,IsEnabled:true}&&menu.Items[2] is Separator&&
+            menu.Items[4] is MenuItem {Tag:"claude-3p",IsChecked:true}&&menu.Items[6] is Separator&&
+            menu.Items[7] is MenuItem {Header:"管理主机与 Tailscale…",IsEnabled:true}&&
+            menu.Items[8] is MenuItem {Header:"一键体检当前主机",IsEnabled:true});
         Expect("host_header_identity",HostNameLabel.Text==first.DisplayName&&TransportBadge.Text.Contains("直连")&&
             Network.Text.Contains("第三方 Code")&&Title==first.DisplayName+" · Claude 会话 2.0");
         Expect("host_switch_initial_draft",LocalText()==Example&&drafts[id]==Example&&staged[id]==Example);
         bool Refused()=>!BindHost(second)&&ActiveHost==first&&hostGeneration==epoch&&chosen==item&&LocalText()==Example;
         locking=true;Toggle();
         Expect("host_switch_send_blocked",!HostSwitcher.IsEnabled&&Refused());
+        await SwitchSessionSource("claude-official");
+        Expect("host_source_switch_blocked_during_send",SourceEntries().Count(i=>!i.IsEnabled)==3&&
+            ToastText.Text=="请先核实当前主机的操作结果。"&&Refused()&&selectedSource=="claude-3p");
         locking=false;
         pendingTexts[id]=Example;
         Expect("host_switch_pending_blocked",Refused());
@@ -180,6 +264,7 @@ public partial class MainWindow
         Expect("host_confirmation_identifies_active_source",confirm.Project.Text.Contains(second.DisplayName)&&
             confirm.Project.Text.Contains("官方 Code")&&confirm.Project.Text.Contains("Tailscale")&&confirm.No.IsDefault);
         confirm.Close();
+        await CheckSourceSwitch();
         await SwitchHost(null);
         Expect("host_first_run_guidance",Title=="Claude TailDesk · 跨机工作台 2.0"&&HostName=="Claude TailDesk"&&AddFirstHost.IsVisible&&
             EmptyTitle.Text.Contains("第一台")&&!RefreshButton.IsEnabled&&HostSwitcher.IsEnabled);

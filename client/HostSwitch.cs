@@ -9,6 +9,7 @@ namespace ClaudeTailDesk;
 public partial class MainWindow
 {
     HostProfiles profiles=new();
+    readonly HashSet<string> ephemeralHostIds=[];
     HostProfile? ActiveHost { get; set; }
     int hostGeneration;
     bool loadingHosts=true,invalidHostFile;
@@ -23,6 +24,7 @@ public partial class MainWindow
     sealed class DraftBucket
     {
         public readonly Dictionary<string,string> Local=new(),Staged=new();
+        public bool HasDrafts=>Local.Count>0||Staged.Count>0;
         public string? ObservedHost,Source;
     }
     readonly Dictionary<Route,DraftBucket> hostDrafts=new();
@@ -70,6 +72,7 @@ public partial class MainWindow
             // Raw targets are read only. Never borrow the default host's identity or version policy.
             var id=HostProfile.NewId(selector,profiles.Hosts.Select(h=>h.Id));
             host=new HostProfile(id,selector[..Math.Min(48,selector.Length)],selector);
+            ephemeralHostIds.Add(id);
             profiles=profiles.With([..profiles.Hosts,host],profiles.DefaultHostId);
         }
         loadingHosts=false;
@@ -110,14 +113,17 @@ public partial class MainWindow
     {
         HostNameLabel.Text=ActiveHost?.DisplayName??"添加远端主机";
         TransportBadge.Text=TransportLabel(ActiveHost);
-        HostSwitcher.ToolTip=HostSwitchBlocked?"请先完成当前操作或核实远端结果。":$"{HostName} · {HostContext}\n切换主机、管理与只读体检";
+        string hint=observedSources.GetValueOrDefault("claude-3p") is {Count:>0} third&&
+            observedSources.GetValueOrDefault("claude-official") is {Count:>0} official?
+            $"\n第三方 Code：{third.Count} 条 · 官方 Code：{official.Count} 条（点击左上角菜单可一键切换）":"";
+        HostSwitcher.ToolTip=HostSwitchBlocked?"请先完成当前操作或核实远端结果。":$"{HostName} · {HostContext}\n切换主机、会话源、管理与只读体检{hint}";
         AutomationProperties.SetName(HostSwitcher,$"{HostName} · {HostContext} · 切换或管理主机");
         AutomationProperties.SetName(Sidebar,HostName+" 会话列表");
         if(ActiveHost==null)Network.Text="尚未配置主机";
         else if(connected){
             Network.Text=SourceLabel+" · "+(listingLive?$"{all.Count(s=>s.Online)} 条在线":"状态未知")+
                 (!versionAllowed?" · 版本只读":WriteProtection!=null?" · 只读":"");
-            Network.ToolTip=WriteProtection is string code?Error(code):HostContext;
+            Network.ToolTip=(WriteProtection is string code?Error(code):HostContext)+hint;
         }else Network.Text=networkFailure!=""?"连接中断":"等待连接";
     }
 
@@ -133,6 +139,7 @@ public partial class MainWindow
            bucket.ObservedHost!=null&&!string.Equals(bucket.ObservedHost,reply.Host,StringComparison.OrdinalIgnoreCase))
             return false;
         bucket.ObservedHost=reply.Host;
+        observedSources=reply.Sources??[];
         selectedSource=bucket.Source=reply.Source;
         actualVersion=string.IsNullOrEmpty(reply.RunningVersion)?"（未检测到运行版本）":reply.RunningVersion;
         versionAllowed=reply.AllowedVersionMatch&&VersionAllowed(actualVersion);
@@ -148,6 +155,7 @@ public partial class MainWindow
         // Invalidate the old UI and loopback capability before any new network I/O.
         connected=busy=syncing=pageOk=listingLive=versionAllowed=false;
         window=null;chosen=null;tree=null;all=[];
+        observedSources=[];
         ActiveHost=host;
         bucket=new();
         if(host!=null){
@@ -191,6 +199,53 @@ public partial class MainWindow
         if(host!=null)await Run($"正在连接 {HostName}…",()=>Refresh());
     }
 
+    HostProfiles SavedHosts(HostProfiles next)=>ephemeralHostIds.Count==0?next:
+        next.With(next.Hosts.Where(h=>!ephemeralHostIds.Contains(h.Id)),next.DefaultHostId);
+
+    async Task SwitchSessionSource(string targetSource)
+    {
+        if(targetSource is not ("auto" or "claude-3p" or "claude-official"))return;
+        if(ActiveHost==null||HostSwitchBlocked){Notify("请先核实当前主机的操作结果。");return;}
+        if(ActiveHost.SessionSource==targetSource)return;
+        bool sameConcreteSource=ActiveHost.SessionSource=="auto"&&selectedSource==targetSource&&
+            targetSource is "claude-3p" or "claude-official";
+        var updated=ActiveHost with{SessionSource=targetSource};
+        var route=Endpoint(updated);
+        if(!sameConcreteSource&&bucket.HasDrafts){
+            ShowAlert("当前会话源仍有未清空的本机或远端草稿。请先处理当前草稿，再切换会话来源。");
+            return;
+        }
+        var nextProfiles=profiles.With(profiles.Hosts.Select(h=>h.Id==updated.Id?updated:h),profiles.DefaultHostId);
+        if(!testing&&!offline&&!sample&&!ephemeralHostIds.Contains(updated.Id)){
+            try{SavedHosts(nextProfiles).Save();}
+            catch(Exception ex) when(ex is IOException or UnauthorizedAccessException or ArgumentException){
+                ShowAlert("会话来源未保存。请检查主机配置文件和目录的写入权限。");
+                return;
+            }
+        }
+        profiles=nextProfiles;
+        // The old bucket is either empty or moving intact to the same concrete source.
+        hostDrafts.Remove(Endpoint(ActiveHost));
+        if(sameConcreteSource){
+            hostDrafts[route]=bucket;
+            ActiveHost=updated;
+            UpdateHostHeader();
+            return;
+        }
+        if(targetSource=="auto"&&hostDrafts.TryGetValue(route,out var saved)&&!saved.HasDrafts)
+            saved.Source=null;
+        await SwitchHost(updated);
+    }
+
+    string SourceMenuLabel(string key)
+    {
+        var label=HostProfile.SourceName(key);
+        if(key=="auto")
+            return ActiveHost?.SessionSource=="auto"&&connected?$"{label}（当前：{SourceLabel}）":label;
+        if(observedSources.GetValueOrDefault(key) is not {} info)return label;
+        return !info.Exists&&info.Count==0?$"{label}（未发现）":$"{label}（{info.Count} 条）";
+    }
+
     ContextMenu BuildHostMenu()
     {
         var menu=new ContextMenu{FontFamily=FontFamily,FontSize=13};
@@ -203,6 +258,15 @@ public partial class MainWindow
             menu.Items.Add(entry);
         }
         if(profiles.Hosts.Count>0)menu.Items.Add(new Separator());
+        if(ActiveHost!=null){
+            foreach(var key in new[]{"auto","claude-3p","claude-official"}){
+                var entry=new MenuItem{Header=SourceMenuLabel(key),Tag=key,
+                    IsChecked=ActiveHost.SessionSource==key,IsEnabled=!HostSwitchBlocked};
+                entry.Click+=async (_,_)=>await SwitchSessionSource(key);
+                menu.Items.Add(entry);
+            }
+            menu.Items.Add(new Separator());
+        }
         var manage=new MenuItem{Header="管理主机与 Tailscale…",IsEnabled=!HostSwitchBlocked};
         manage.Click+=ManageClick;
         var doctor=new MenuItem{Header="一键体检当前主机",IsEnabled=ActiveHost!=null&&!HostSwitchBlocked};
@@ -242,12 +306,17 @@ public partial class MainWindow
         if(HostSwitchBlocked||closed)return;
         var next=dialog.Profiles;
         if(dialog.Changed){
-            if(hostDrafts.Any(pair=>(pair.Value.Local.Count>0||pair.Value.Staged.Count>0)&&
+            if(hostDrafts.Any(pair=>pair.Value.HasDrafts&&
                 !next.Hosts.Any(h=>Endpoint(h)==pair.Key))){
                 ShowAlert("该主机仍有草稿。请先保留或清空本机草稿、核实远端草稿，再删除主机或更改目标。配置未保存。");
                 return;
             }
-            try{if(!testing)next.Save();}
+            try{
+                if(!testing){
+                    next.Save();
+                    ephemeralHostIds.Clear();
+                }
+            }
             catch(Exception ex) when(ex is IOException or UnauthorizedAccessException or ArgumentException){
                 ShowAlert("主机配置未保存。请检查配置文件和目录的写入权限。");
                 return;

@@ -21,6 +21,14 @@ pwsh -File scripts/doctor.ps1 -Target workstation-a -ExpectedHost WORKSTATION-A 
 
 使用 `--host <id-or-ssh-target>` 可直接定位目标。草稿按主机和会话保存在进程内，置顶和折叠偏好使用作用域哈希键。
 
+### 切换会话源 / Session source
+
+点击主窗口左上角的主机名，可直接选择「自动检测」「第三方 Code」或「官方 Code」。菜单显示各源的有效索引条数，自动模式还会标出当前来源。已配置主机的选择会写入主机配置文件。临时 `--host` 目标的快速切换仅在本次运行中生效。
+
+自动检测优先选择有记录的来源。两个源都有记录时，先看哪个源的 Claude CLI 正在运行，再依次比较最近的未归档会话活动时间、含归档的最近活动时间、索引文件修改时间和记录数。活动时间缺失时使用创建时间。条件相同时优先已有目录，最后优先第三方 Code。
+
+连接后刷新会沿用已选定的来源。从自动模式固定到当前来源会保留连接和草稿。切换到其他来源或从固定来源返回自动检测前，请先处理本机和远端草稿，并核实待确认的操作。返回自动检测会重新选源。
+
 ### 数据目录 / Data directory
 
 默认主机配置文件为 `%LOCALAPPDATA%\ClaudeTailDesk\hosts.json`。界面偏好 `view.json` 和浏览器数据目录 `WebView2` 与它同级。
@@ -63,9 +71,9 @@ pwsh -File scripts/export-oss-repo.ps1 -CheckOnly
 dotnet build client/ClaudeTailDesk.csproj -c Release
 ```
 
-应用提供 `--self-test` 离线验收和 `--sample` 合成样本。可用 `--out-dir checks/local` 指定输出，并用 `--check --host workstation-a` 验收只读真机连接。整机验收要求目标具有层级会话和可读工作区。自动源模式在一次体检后检查存在的两个逻辑源，并验证至少一个源的 Git 工作区。显式指定会话源时，仅访问所选源的会话。
+应用提供 `--self-test` 离线验收和 `--sample` 合成样本。可用 `--out-dir checks/local` 指定输出，并用 `--check --host workstation-a` 验收只读真机连接。整机验收要求目标具有层级会话和可读工作区。自动源模式在一次体检后检查存在的两个逻辑源，并验证至少一个源的 Git 工作区。显式指定会话源时，仅加载所选源的会话与转录，另一源只统计索引。
 
-维护者可在拥有冻结历史证据的完整工作树运行 `pwsh -File scripts/verify-release.ps1 -Version 2.0.1 -SkipLive` 做离线发布验收。真机验收时，用 `-Host workstation-a` 指定目标并省略 `-SkipLive`。公开源代码导出排除私有历史产物、工作记录及真机证据，公开 CI 执行源代码和离线守卫检查。运行 `pwsh -File scripts/export-oss-repo.ps1` 可在版本化发布子目录生成公开树和附带 SHA-256 清单的 `claude-taildesk-2.0.1-source.zip`。
+维护者可在拥有冻结历史证据的完整工作树运行 `pwsh -File scripts/verify-release.ps1 -Version 2.0.2 -SkipLive` 做离线发布验收。真机验收时，用 `-Host workstation-a` 指定目标并省略 `-SkipLive`。公开源代码导出排除私有历史产物、工作记录及真机证据，公开 CI 执行源代码和离线守卫检查。运行 `pwsh -File scripts/export-oss-repo.ps1` 可在版本化发布子目录生成公开树和附带 SHA-256 清单的 `claude-taildesk-2.0.2-source.zip`。
 
 ## 许可 / License
 

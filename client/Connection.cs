@@ -78,6 +78,7 @@ public sealed class Reply {
     public string Host {get;set;}="";
     public string Source {get;set;}="";
     public string SourcePath {get;set;}="";
+    public Dictionary<string,HostSourceInfo> Sources {get;set;}=[];
     public string[] DesktopVersions {get;set;}=[];
     public string? RunningVersion {get;set;}
     public bool AllowedVersionMatch {get;set;}

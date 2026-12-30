@@ -166,7 +166,10 @@ public partial class MainWindow
             if(fakeError!=null)return new(){Error=fakeError};
             if(op=="list"){
                 string source=selectedSource=="auto"?"claude-3p":selectedSource;
-                return new(){Live=true,Items=fakeList??Examples(),Source=source,SourcePath=source,
+                var thirdParty=fakeList??Examples();
+                var official=thirdParty.Take(3).ToList();
+                return new(){Live=true,Items=source=="claude-3p"?thirdParty:official,Source=source,SourcePath=source,
+                    Sources=new(){["claude-3p"]=new(true,thirdParty.Count),["claude-official"]=new(true,official.Count)},
                     Host=ActiveHost!.ExpectedComputerName??ActiveHost.DisplayName,RunningVersion=HostProfile.DefaultDesktopVersion,
                     DesktopVersions=[HostProfile.DefaultDesktopVersion],AllowedVersionMatch=VersionAllowed(HostProfile.DefaultDesktopVersion)};
             }

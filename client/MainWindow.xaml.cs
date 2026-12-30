@@ -46,6 +46,7 @@ public partial class MainWindow : Window
     readonly ViewPreferences prefs;
     readonly bool testing, sample, offline;
     List<Session> all=[];
+    Dictionary<string,HostSourceInfo> observedSources=[];
     SessionTree? tree;
     Session? chosen;
     Reply? window;

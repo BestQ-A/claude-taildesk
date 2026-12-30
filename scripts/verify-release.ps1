@@ -157,6 +157,17 @@ function Test-SelfReport($Report) {
         'host_data_invalid_override','host_data_roundtrip','host_data_explicit_file','host_data_reparse_guard') {
         Assert-Gate ($passed -ccontains $key) "Missing 2.0.1 assertion $key"
     }
+    $v201 = Get-Content -LiteralPath 'checks/release-2.0.1/self-test.json' -Raw -Encoding UTF8 | ConvertFrom-Json
+    $baseline201 = @(Get-TrueChecks $v201)
+    Assert-Gate ($baseline201.Count -eq 286 -and $v201.result -ceq 'ok' -and $v201.version -ceq '2.0.1') 'Unexpected 2.0.1 baseline'
+    foreach ($key in $baseline201) {
+        Assert-Gate ($passed -ccontains $key) "Missing 2.0.1 assertion $key"
+    }
+    foreach ($key in 'host_source_quick_menu','host_source_quick_switch','host_source_switch_draft_guard',
+        'host_source_auto_lock_preserves_draft','host_source_switch_blocked_during_send',
+        'host_source_ephemeral','host_source_noop','host_source_summary_json') {
+        Assert-Gate ($passed -ccontains $key) "Missing 2.0.2 assertion $key"
+    }
     $hostChecks = @($passed | Where-Object { $_ -cmatch '^(host|ts)_' })
     foreach ($key in 'host_reject_proxy_option','host_reject_help_option','host_reject_newline','host_reject_invalid_port',
         'host_ssh_end_of_options','host_ssh_security_options','host_profiles_roundtrip','host_ssh_config_literals',
@@ -234,7 +245,7 @@ try {
     $project = [xml](Get-Content -LiteralPath 'client/ClaudeTailDesk.csproj' -Raw -Encoding UTF8)
     Assert-Gate ($Version -cmatch '^[0-9]+\.[0-9]+\.[0-9]+$' -and
         $project.Project.PropertyGroup.Version -ceq $Version) 'Version must match ClaudeTailDesk.csproj'
-    Assert-Gate ([version]$Version -gt [version]'2.0.0') 'Historical releases are immutable'
+    Assert-Gate ([version]$Version -gt [version]'2.0.1') 'Historical releases are immutable'
     $webViewPackage = @($project.Project.ItemGroup.PackageReference | Where-Object Include -ceq 'Microsoft.Web.WebView2')
     Assert-Gate ($webViewPackage.Count -eq 1 -and $webViewPackage[0].Version -ceq '1.0.4443.33') 'Unexpected WebView2 package version'
     $outDir = Join-Path $root "checks\release-$Version"
@@ -263,7 +274,7 @@ try {
     $testLog = $suite -join [Environment]::NewLine
     Assert-Gate ($exitCode -eq 0 -and $testLog -match '(?m)^Ran (\d+) tests? in ' ) 'Python tests failed or were not discovered'
     $testCount = [int]$Matches[1]
-    Assert-Gate ($testCount -ge 65 -and $testLog.TrimEnd().EndsWith('OK')) 'Incomplete or skipped Python tests'
+    Assert-Gate ($testCount -ge 72 -and $testLog.TrimEnd().EndsWith('OK')) 'Incomplete or skipped Python tests'
     foreach ($name in 'test_listing_parent_and_spawn_kind','test_listing_ignores_untrusted_or_missing_parent',
         'test_listing_breaks_parent_cycles','test_listing_parent_does_not_leak_metadata_or_affect_guard',
         'test_listing_multilevel_real_shape_ignores_stale_start_chain',
@@ -275,6 +286,10 @@ try {
         'test_git_content_filter_commands_are_disabled','test_git_diff_pathspec_is_literal_and_output_bounded',
         'test_git_status_deleted_file_keeps_strict_diff_boundary','test_git_diff_unborn_head_combines_index_and_worktree',
         'test_expected_host_match_and_mismatch','test_session_source_auto_official_and_3p',
+        'test_auto_recent_beats_stale_larger_index','test_auto_running_beats_newer_larger',
+        'test_auto_prefers_non_archived_when_both_running_or_idle','test_auto_probe_scope_and_empty_source',
+        'test_auto_ignores_duplicate_activity_and_invalid_dates','test_list_source_summary',
+        'test_running_sources_filters_output_and_handles_failure',
         'test_official_session_without_jsonl_handled_safely','test_doctor_readonly_report_and_redaction',
         'test_workspace_actions_enforce_expected_host','test_invalid_session_source_rejected',
         'test_receipt_paths_are_isolated_by_source') {

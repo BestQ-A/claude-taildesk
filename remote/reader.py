@@ -168,12 +168,41 @@ def run_powershell_readonly(code, timeout, cwd=None):
                               creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     return json.loads(response.stdout) if response.returncode == 0 else None
 
+CLI_ROOTS = {
+    "claude-3p": r"""@("$env:LOCALAPPDATA\Claude-3p\claude-code")""",
+    "claude-official": r"""@("$env:APPDATA\Claude\claude-code","$env:LOCALAPPDATA\Claude\claude-code","$env:LOCALAPPDATA\AnthropicClaude\claude-code")""",
+}
+
+def running_sources() -> set[str]:
+    """Identify CLI processes by installation root, returning only known source keys."""
+    roots = ";".join(f"'{key}'={paths}" for key, paths in CLI_ROOTS.items())
+    ps = "$roots=@{" + roots + "}\n" + r"""
+$active = @(Get-Process -Name claude -ErrorAction Ignore | ForEach-Object {
+    $path = $_.Path
+    if ($path) {
+        foreach ($key in $roots.Keys) {
+            foreach ($root in $roots[$key]) {
+                if ($path.StartsWith($root+'\',[StringComparison]::OrdinalIgnoreCase)) {
+                    $key
+                    break
+                }
+            }
+        }
+    }
+} | Sort-Object -Unique)
+ConvertTo-Json -InputObject $active -Compress
+"""
+    try:
+        data = run_powershell_readonly(ps, timeout=5)
+        if isinstance(data, list):
+            return {key for key in data if isinstance(key, str) and key in SOURCES}
+    except (OSError, ValueError, TypeError, subprocess.TimeoutExpired):
+        pass
+    return set()
+
 def agent_states(source="claude-3p"):
     """Only the official, read-only JSON listing from the running Desktop's CLI."""
-    roots = {
-        "claude-3p": r"""@("$env:LOCALAPPDATA\Claude-3p\claude-code")""",
-        "claude-official": r"""@("$env:APPDATA\Claude\claude-code","$env:LOCALAPPDATA\Claude\claude-code","$env:LOCALAPPDATA\AnthropicClaude\claude-code")""",
-    }[source]
+    roots = CLI_ROOTS[source]
     ps = "$roots=" + roots + "\n" + r"""
 $ErrorActionPreference='Stop'
 [Console]::OutputEncoding=[Text.UTF8Encoding]::new($false)
@@ -458,12 +487,17 @@ def workspace_git_path(root, repo, name, deleted=False):
         return None
 
 
+def activity_stamp(record):
+    stamp = record.get("lastActivityAt") or record.get("createdAt")
+    return int(stamp) if isinstance(stamp, (int, float)) and not isinstance(stamp, bool) and 0 < stamp < 253402300799999 else 0
+
 class Catalog:
     def __init__(self, index, projects, source="claude-3p"):
         self.records, self.paths, self.files = {}, {}, {}
         self.source = source
         self.exists = index is not None and index.is_dir()
-        self.latest = 0
+        self.latest = self.latest_active = self.latest_activity = 0
+        mtimes = {}
         self.invalid, self.duplicates = 0, set()
         for p in index.rglob("local_*.json") if self.exists else ():
             try:
@@ -485,14 +519,21 @@ class Catalog:
                     self.duplicates.add(sid)
                 self.records[sid] = m
                 self.paths[sid] = p
-                self.latest = max(self.latest, info.st_mtime_ns)
+                mtimes[sid] = info.st_mtime_ns
             except (ValueError, TypeError, KeyError, OSError, RecursionError):
                 self.invalid += 1
         for sid in self.duplicates:
             self.records.pop(sid)
+            self.paths.pop(sid)
             self.invalid += 2
         self.owners = {}
         for sid, m in self.records.items():
+            # Only surviving records participate, using the original stat snapshot.
+            self.latest = max(self.latest, mtimes[sid])
+            stamp = activity_stamp(m)
+            self.latest_activity = max(self.latest_activity, stamp)
+            if not m.get("isArchived"):
+                self.latest_active = max(self.latest_active, stamp)
             for cli in self.segments(m):
                 self.owners.setdefault(cli,set()).add(sid)
         for p in projects.glob("*/*.jsonl") if projects is not None else ():
@@ -573,7 +614,6 @@ class Catalog:
         for sid,m in self.records.items():
             cli=m.get("cliSessionId")
             p=self.locate(cli)
-            stamp=m.get("lastActivityAt") or m.get("createdAt")
             folder=str(m.get("cwd") or "").rstrip("/\\").replace("\\","/").split("/")[-1]
             state="history" if not p and self.source=="claude-official" else (
                 states.get(cli,"history") if states is not None else "unknown")
@@ -604,7 +644,7 @@ class Catalog:
             parent,kind=links.get(sid,("",""))
             items.append(dict(id=sid, parentId=parent, spawnKind=kind, title=clean(str(m.get("title") or "未命名会话"))[:240],state=state,
                               project=clean(folder)[:100],archived=bool(m.get("isArchived")),
-                              stamp=int(stamp) if isinstance(stamp,(int,float)) and 0<stamp<253402300799999 else 0,
+                              stamp=activity_stamp(m),
                               readable=bool(p),ready=ready,blockedReason=reason,waitSeconds=wait,
                               segments=len(self.segments(m))))
         return dict(items=sorted(items,key=lambda x:-x["stamp"]),invalid=self.invalid,live=states is not None)
@@ -1114,27 +1154,41 @@ def read_policy(req, host):
         return dict(ok=False, error="invalid_versions")
     return dict(expected=expected, source=source, versions=versions)
 
-def source_catalogs(source, projects):
+def source_catalogs(source, projects, include_others=False):
     catalogs = {}
     for key, (appdata, directory) in SOURCES.items():
-        if source == "auto" or key == source:
+        selected = source == "auto" or key == source
+        if selected or include_others:
             base = os.environ.get(appdata)
             index = Path(base) / directory / "claude-code-sessions" if base else None
-            catalogs[key] = Catalog(index, projects, key)
+            catalogs[key] = Catalog(index, projects if selected else None, key)
     return catalogs
 
-def choose_source(catalogs):
-    return max(catalogs, key=lambda key: (catalogs[key].exists, len(catalogs[key].records),
-                                          catalogs[key].latest, key == "claude-3p"))
+def choose_source(catalogs, running=None):
+    active = running or set()
+    def rank(key):
+        cat = catalogs[key]
+        return (bool(cat.records), key in active, cat.latest_active, cat.latest_activity,
+                cat.latest, len(cat.records), cat.exists, key == "claude-3p")
+    return max(catalogs, key=rank)
+
+def resolve_source(catalogs, requested, action):
+    if requested != "auto":
+        return requested
+    probe = action in ("list", "doctor") and sum(bool(cat.records) for cat in catalogs.values()) >= 2
+    return choose_source(catalogs, running=running_sources() if probe else None)
+
+def source_summary(catalogs):
+    return {key: dict(exists=cat.exists, count=len(cat.records)) for key, cat in catalogs.items()}
 
 def doctor(host, policy):
     catalogs = source_catalogs("auto", None)
-    selected = choose_source(catalogs) if policy["source"] == "auto" else policy["source"]
+    selected = resolve_source(catalogs, policy["source"], "doctor")
     installed = desktop_versions()
     running = running_desktop_version()
     return dict(ok=True, computerName=host, expectedHostMatch=bool(policy["expected"]),
                 pythonVersion=platform.python_version(), osPlatform=sys.platform,
-                sources={key: dict(exists=cat.exists, count=len(cat.records)) for key, cat in catalogs.items()},
+                sources=source_summary(catalogs),
                 selectedSource=selected, desktopVersions=installed, runningVersion=running,
                 allowedVersionMatch=running in policy["versions"], gitAvailable=bool(workspace_git_executable()),
                 powershellAvailable=bool(powershell_path()))
@@ -1161,8 +1215,8 @@ def handle_request(req, scripts, flows):
             for flow in flows.values():
                 flow.ticket = None
             return dict(error="version_unsupported", version=running)
-    catalogs = source_catalogs(policy["source"], Path.home()/".claude"/"projects")
-    source = choose_source(catalogs)
+    catalogs = source_catalogs(policy["source"], Path.home()/".claude"/"projects", include_others=action == "list")
+    source = resolve_source(catalogs, policy["source"], action)
     catalog = catalogs[source]
     catalog.expected_host = policy["expected"]
     catalog.allowed_versions = policy["versions"]
@@ -1170,7 +1224,7 @@ def handle_request(req, scripts, flows):
         running = running_desktop_version()
         # The agent registry probe is read-only. It never opens, focuses or invokes a window.
         result = catalog.listing(agent_states(source) if catalog.exists else None)
-        return dict(result, host=host, source=source, sourcePath=source, runningVersion=running,
+        return dict(result, host=host, source=source, sourcePath=source, sources=source_summary(catalogs), runningVersion=running,
                     desktopVersions=desktop_versions(), writableDefault=running in DEFAULT_VERSIONS,
                     allowedVersionMatch=running in policy["versions"])
     if action in WORKSPACE_ACTIONS:

@@ -190,6 +190,22 @@ class TestReader(unittest.TestCase):
             call.assert_not_called()
 
 
+class TestSourceProbe(unittest.TestCase):
+    def test_running_sources_filters_output_and_handles_failure(self):
+        with patch.object(r, "run_powershell_readonly") as probe:
+            probe.return_value = ["claude-3p", "claude-3p", "unknown", None, {}, "claude-official"]
+            self.assertEqual(r.running_sources(), set(r.SOURCES))
+            script = probe.call_args.args[0]
+            self.assertIn("Get-Process -Name claude ", script)
+            for forbidden in ("agents", "MainWindow", "Start-Process", "Invoke-Expression"):
+                self.assertNotIn(forbidden, script)
+            for unexpected in (None, "claude-3p", {}, []):
+                probe.return_value = unexpected
+                self.assertEqual(r.running_sources(), set())
+            probe.side_effect = OSError()
+            self.assertEqual(r.running_sources(), set())
+
+
 class TestHostProtocol(unittest.TestCase):
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
@@ -205,6 +221,9 @@ class TestHostProtocol(unittest.TestCase):
             stub = patch.object(module, target, return_value=value)
             stub.start()
             self.addCleanup(stub.stop)
+        probe = patch.object(r, "running_sources", return_value=set())
+        self.running = probe.start()
+        self.addCleanup(probe.stop)
         self.window = patch.object(r, "desktop", side_effect=AssertionError("window operation forbidden"))
         self.window.start()
         self.addCleanup(self.window.stop)
@@ -238,10 +257,88 @@ class TestHostProtocol(unittest.TestCase):
         self.assertEqual(self.request("list")["source"], "claude-3p")
         os.utime(newer, (20, 20))
         self.assertEqual(self.request("list")["items"][0]["id"], official)
-        self.session("claude-3p", cliSessionId=str(uuid.uuid4()))
+        _, extra = self.session("claude-3p", cliSessionId=str(uuid.uuid4()))
+        os.utime(extra, (10, 10))
+        self.assertEqual(self.request("list")["source"], "claude-official")
+        os.utime(newer, (10, 10))
         self.assertEqual(self.request("list")["source"], "claude-3p")
         self.assertEqual(self.request("list", sessionSource="claude-official")["sourcePath"], "claude-official")
         self.assertEqual(len(self.request("list", sessionSource="claude-3p")["items"]), 2)
+
+    def test_auto_recent_beats_stale_larger_index(self):
+        for _ in range(5):
+            self.session("claude-official", lastActivityAt=1000)
+        _, path = self.session("claude-3p", cliSessionId=str(uuid.uuid4()), lastActivityAt=2000)
+        os.utime(path, (10, 10))
+        self.assertEqual(self.request("list")["source"], "claude-3p")
+        self.running.assert_called_once_with()
+
+    def test_auto_running_beats_newer_larger(self):
+        self.session("claude-3p", cliSessionId=str(uuid.uuid4()), lastActivityAt=1000)
+        for _ in range(2):
+            self.session("claude-official", lastActivityAt=2000)
+        self.running.return_value = {"claude-3p"}
+        self.assertEqual(self.request("list")["source"], "claude-3p")
+        for _ in range(2):
+            self.session("claude-3p", cliSessionId=str(uuid.uuid4()), lastActivityAt=3000)
+        self.running.return_value = {"claude-official"}
+        self.assertEqual(self.request("list")["source"], "claude-official")
+
+    def test_auto_prefers_non_archived_when_both_running_or_idle(self):
+        self.session("claude-3p", cliSessionId=str(uuid.uuid4()), createdAt=2000.9)
+        self.session("claude-official", lastActivityAt=1000)
+        self.session("claude-official", isArchived=True, lastActivityAt=9000)
+        for running in (set(), set(r.SOURCES)):
+            self.running.return_value = running
+            self.assertEqual(self.request("list")["source"], "claude-3p")
+        self.session("claude-official", lastActivityAt=2000)
+        self.assertEqual(self.request("list")["source"], "claude-official")
+
+    def test_auto_ignores_duplicate_activity_and_invalid_dates(self):
+        _, valid = self.session("claude-official", lastActivityAt=0, createdAt=1000.9)
+        for stamp in (-1, "3000", 253402300799999, float("inf")):
+            self.session("claude-official", lastActivityAt=stamp)
+        sid, duplicate = self.session("claude-official", lastActivityAt=9000)
+        other = duplicate.parent/"other"/duplicate.name
+        other.parent.mkdir()
+        other.write_bytes(duplicate.read_bytes())
+        for path in valid.parent.glob("*.json"):
+            os.utime(path, (10, 10))
+        for path in (duplicate, other):
+            os.utime(path, (90, 90))
+        cat = r.Catalog(valid.parent, None, "claude-official")
+        self.assertNotIn(sid, cat.records)
+        self.assertNotIn(sid, cat.paths)
+        self.assertEqual((cat.latest_active, cat.latest_activity, cat.latest), (1000, 1000, valid.stat().st_mtime_ns))
+
+    def test_auto_probe_scope_and_empty_source(self):
+        self.running.return_value = {"claude-official"}
+        sid, _ = self.session("claude-3p", cliSessionId=str(uuid.uuid4()))
+        self.assertEqual(self.request("list")["sources"]["claude-official"], {"exists": False, "count": 0})
+        _, path = self.session("claude-official")
+        path.unlink()
+        self.assertEqual(self.request("doctor")["selectedSource"], "claude-3p")
+        self.assertEqual(r.choose_source(r.source_catalogs("auto", None), self.running.return_value), "claude-3p")
+        self.session("claude-official")
+        self.request("read", id=sid)
+        self.request("doctor", sessionSource="claude-3p")
+        self.request("list", sessionSource="claude-official")
+        self.running.assert_not_called()
+
+    def test_list_source_summary(self):
+        self.session("claude-3p", cliSessionId=str(uuid.uuid4()))
+        self.session("claude-official")
+        self.session("claude-official")
+        for source in ("auto", *r.SOURCES):
+            with patch.object(r, "Catalog", wraps=r.Catalog) as build:
+                reply = self.request("list", sessionSource=source)
+            self.assertEqual(reply["sources"], {"claude-3p": {"exists": True, "count": 1},
+                                                 "claude-official": {"exists": True, "count": 2}})
+            self.assertEqual(build.call_count, 2)
+            if source != "auto":
+                self.assertEqual(reply["source"], source)
+                for call in build.call_args_list:
+                    self.assertEqual(call.args[1] is None, call.args[2] != source)
 
     def test_official_session_without_jsonl_handled_safely(self):
         for metadata in ({}, {"entrypoint":"claude-desktop","cliSessionId":None},
@@ -281,12 +378,15 @@ class TestHostProtocol(unittest.TestCase):
 
     def test_doctor_readonly_report_and_redaction(self):
         self.session("claude-official")
+        self.session("claude-3p", cliSessionId=str(uuid.uuid4()), lastActivityAt=3000)
+        self.running.return_value = {"claude-official"}
         install = self.root/"local"/"AnthropicClaude"/"app-20.3155.2"
         install.mkdir(parents=True)
         (install/"claude.exe").touch()
         with patch.object(r, "agent_states") as states:
             diagnosis = self.request("doctor", expectedHost="workstation-a")
             states.assert_not_called()
+            self.running.assert_called_once_with()
         self.assertTrue(diagnosis["ok"])
         self.assertTrue(diagnosis["expectedHostMatch"])
         self.assertEqual(diagnosis["selectedSource"], "claude-official")
@@ -295,7 +395,7 @@ class TestHostProtocol(unittest.TestCase):
         self.assertTrue(diagnosis["allowedVersionMatch"])
         self.assertFalse(self.flows)
         serialized = json.dumps(diagnosis)
-        for value in (str(self.root), "EXAMPLE_SECRET", "fixture-hidden-value", "AnthropicClaude"):
+        for value in (self.root.name, "EXAMPLE_SECRET", "fixture-hidden-value", "AnthropicClaude"):
             self.assertNotIn(value, serialized)
 
     def test_workspace_actions_enforce_expected_host(self):
