@@ -119,11 +119,15 @@ function Get-HealthReport {
         foreach ($field in 'expectedHostMatch','allowedVersionMatch','gitAvailable','powershellAvailable') {
             if ($response[$field] -isnot [bool]) { Stop-Doctor 'protocol' }
         }
+        if ($response.modelCount -isnot [long] -or $response.modelCount -lt 0 -or $response.modelCount -gt 64) {
+            Stop-Doctor 'protocol'
+        }
         $versions = @($response.desktopVersions)
         if ($versions.Count -gt 64 -or @($versions | Where-Object { $_ -cnotmatch $versionPattern }).Count -or
             ($response.runningVersion -and $response.runningVersion -cnotmatch $versionPattern)) { Stop-Doctor 'protocol' }
         $counts = [ordered]@{}
-        foreach ($source in 'claude-3p','claude-official') {
+        $expectedSources = if ($SessionSource -eq 'auto') { 'claude-3p','claude-official' } else { $SessionSource.ToLowerInvariant() }
+        foreach ($source in $expectedSources) {
             $detail = $response.sources[$source]
             if ($detail['exists'] -isnot [bool] -or $detail['count'] -isnot [long] -or $detail['count'] -lt 0) { Stop-Doctor 'protocol' }
             $counts[$source] = @{exists=$detail['exists']; count=$detail['count']}
@@ -131,7 +135,7 @@ function Get-HealthReport {
         return [ordered]@{
             ok=$true; mode='live'; computerName=$response.computerName; expectedHostMatch=$response.expectedHostMatch
             pythonVersion=$response.pythonVersion; osPlatform=$response.osPlatform; sources=$counts
-            selectedSource=$response.selectedSource; desktopVersions=$versions; runningVersion=$response.runningVersion
+            selectedSource=$response.selectedSource; modelCount=$response.modelCount; desktopVersions=$versions; runningVersion=$response.runningVersion
             allowedVersionMatch=$response.allowedVersionMatch; gitAvailable=$response.gitAvailable
             powershellAvailable=$response.powershellAvailable; sshConnections=1; windowOperations=0
         }

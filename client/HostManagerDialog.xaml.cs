@@ -10,7 +10,7 @@ internal sealed record HostDoctorReport(
     string? Error=null, string ComputerName="", bool? ExpectedHostMatch=null,
     string PythonVersion="", string OsPlatform="", IReadOnlyDictionary<string,HostSourceInfo>? Sources=null,
     string SelectedSource="", string[]? DesktopVersions=null, bool AllowedVersionMatch=false,
-    bool GitAvailable=false, bool PowershellAvailable=false, string RunningVersion="", string ActualHost="");
+    bool GitAvailable=false, bool PowershellAvailable=false, string RunningVersion="", string ActualHost="", int ModelCount=0);
 
 public partial class HostManagerDialog : Window
 {
@@ -342,7 +342,7 @@ public partial class HostManagerDialog : Window
         AddCard("远端身份", ReportLine(result.Error=="host" ? result.ActualHost : result.ComputerName, identity));
         AddCard("Python / 系统", ReportLine(result.PythonVersion, result.OsPlatform));
         AddCard("会话来源", result.Error != null ? "未核验" :
-            $"{HostProfile.SourceName(result.SelectedSource)}\n第三方 {Count("claude-3p")} · 官方 {Count("claude-official")}");
+            $"{HostProfile.SourceName(result.SelectedSource)} · {result.ModelCount} 个模型\n第三方 {Count("claude-3p")} · 官方 {Count("claude-official")}");
         AddCard("桌面版本", result.Error != null ? "未核验" : ReportLine(
             result.RunningVersion.Length > 0 ? $"运行 {result.RunningVersion}" : "运行版本未识别",
             (installed.Length == 0 ? "" : $"已安装 {string.Join("、", installed)} · ") +

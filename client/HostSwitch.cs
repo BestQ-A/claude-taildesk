@@ -154,7 +154,7 @@ public partial class MainWindow
         Interlocked.Increment(ref hostGeneration);
         // Invalidate the old UI and loopback capability before any new network I/O.
         connected=busy=syncing=pageOk=listingLive=versionAllowed=false;
-        window=null;chosen=null;tree=null;all=[];
+        window=null;chosen=null;tree=null;all=[];availableModels=[];
         observedSources=[];
         ActiveHost=host;
         bucket=new();

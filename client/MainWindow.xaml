@@ -131,7 +131,7 @@
                     <DockPanel Margin="0,3,0,0" TextBlock.FontSize="12" TextBlock.Foreground="#5D6F72">
                       <TextBlock x:Name="RowMark" DockPanel.Dock="Right" Text="{Binding Mark}" Foreground="#A45724" FontWeight="SemiBold" Margin="5,0,0,0"/>
                       <Ellipse Fill="{Binding Color}" Width="7" Height="7" Margin="1,1,6,0"/>
-                      <TextBlock x:Name="RowStatus" Text="{Binding Activity}"/>
+                      <TextBlock x:Name="RowStatus" Text="{Binding Activity}" ToolTip="{Binding ModelSummary}"/>
                       <TextBlock Text="·" Margin="6,0" Foreground="#859794"/>
                       <TextBlock x:Name="RowGroup" Text="{Binding TreeLabel}" TextTrimming="CharacterEllipsis" ToolTip="{Binding TreeLabel}"/>
                     </DockPanel>
@@ -288,12 +288,23 @@
             </DockPanel>
             <Grid x:Name="Ops">
               <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
-              <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                <Button x:Name="ExitMode" Style="{StaticResource Quiet}" Content="回到只读" Click="ExitClick" Visibility="Collapsed"
-                        Padding="6,4" ToolTip="结束本次窗口操作，不清除已放入的草稿"/>
-                <TextBlock x:Name="LocalIcon" FontFamily="{StaticResource Icons}" Text="&#xE72E;" FontSize="13" Margin="1,0,7,0"
-                           VerticalAlignment="Center" Foreground="{StaticResource Muted}"/>
-                <TextBlock x:Name="LocalHint" Text="仅保存在本机内存" Foreground="{StaticResource Muted}" FontSize="12" VerticalAlignment="Center"/>
+              <StackPanel VerticalAlignment="Center" Margin="0,0,6,0">
+                <DockPanel>
+                  <Button x:Name="ExitMode" Style="{StaticResource Quiet}" Content="回到只读" Click="ExitClick" Visibility="Collapsed"
+                          Padding="6,4" ToolTip="结束本次窗口操作，不清除已放入的草稿"/>
+                  <TextBlock x:Name="LocalIcon" FontFamily="{StaticResource Icons}" Text="&#xE72E;" FontSize="13" Margin="1,0,7,0"
+                             VerticalAlignment="Center" Foreground="{StaticResource Muted}"/>
+                  <TextBlock x:Name="LocalHint" Text="仅保存在本机内存" Foreground="{StaticResource Muted}" FontSize="12" VerticalAlignment="Center"/>
+                  <Button x:Name="ModelPicker" Style="{StaticResource Quiet}" AutomationProperties.Name="选择会话模型"
+                          Click="ModelPickerClick" MaxWidth="210" Visibility="Collapsed" HorizontalAlignment="Left"
+                          Background="#EDF6F2" BorderBrush="#CFE4DD" Foreground="#205E50" Margin="5,0,0,0" Padding="7,4">
+                    <DockPanel>
+                      <TextBlock DockPanel.Dock="Right" FontFamily="{StaticResource Icons}" Text="&#xE70D;" FontSize="10"
+                                 Margin="5,0,0,0" VerticalAlignment="Center"/>
+                      <TextBlock x:Name="ModelCaption" TextTrimming="CharacterEllipsis" VerticalAlignment="Center"/>
+                    </DockPanel>
+                  </Button>
+                </DockPanel>
               </StackPanel>
               <StackPanel Grid.Column="1" Orientation="Horizontal">
                 <Button x:Name="Check" Content="核对原窗口" Click="CheckClick" Style="{StaticResource Primary}"

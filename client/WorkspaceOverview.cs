@@ -46,6 +46,7 @@ public partial class MainWindow
             var card=new StackPanel();
             card.Children.Add(WsLabel(chosen.Group+"   ·   "+chosen.Activity,true));
             card.Children.Add(WsLabel(chosen.Title));
+            if(chosen.ModelSummary!="")card.Children.Add(WsLabel("模型："+chosen.ModelSummary));
             panel.Children.Add(new Border{Child=card,Background=Ink("#E6F1ED"),CornerRadius=new CornerRadius(9),Padding=new Thickness(6,0,6,6)});
             foreach(var related in all.Where(s=>s.Id==chosen.ParentId||s.ParentId==chosen.Id)){
                 bool parent=related.Id==chosen.ParentId;

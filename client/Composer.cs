@@ -1,5 +1,6 @@
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
 
 namespace ClaudeTailDesk;
 
@@ -22,6 +23,11 @@ public partial class MainWindow
         "host"=>$"SSH 目标不是 {HostName}，已停止。",
         "changed" or "cursor"=>"会话或页面已变化，请刷新后重新核对。",
         "source" or "missing"=>"无法读取会话目录或索引，请刷新。",
+        "invalid_model"=>"模型不在当前会话源的可用列表中，请刷新后重新选择。",
+        "model_unavailable"=>"原窗口的模型选择控件不可用，请重新核对原窗口。",
+        "model_not_found"=>"在原窗口菜单中找不到目标模型，请刷新可用模型列表。",
+        "model_ambiguous"=>"原窗口菜单中有多个匹配的模型，已停止切换。",
+        "model_unverified"=>"无法确认模型切换结果，请刷新列表并核对原窗口。",
         "not_idle"=>"无法确认原窗口和目标均空闲，已暂停操作。请刷新。",
         "occupied"=>"输入框内容已变化，已保留原文。",
         "mismatch"=>"原文或按钮状态不符，未点击发送。请重新核对。",
@@ -146,8 +152,100 @@ public partial class MainWindow
         window.Enabled&&window.Callable&&!window.Blank&&value.Length>0&&ValidateText(value)==""&&
         staged.TryGetValue(item.Id,out var held)&&held==value;
 
+    bool CanSwitchModel=>chosen is Session item&&CanControl(item)&&WindowAllowed(item)&&
+        window is {Blank:true,ModelCallable:true}&&window.Current==item.Id&&!staged.ContainsKey(item.Id);
+
+    string ModelHint(Session item)
+    {
+        if(CanSwitchModel)return "点击模型后将先请你确认，再通过原窗口切换（不发送消息）";
+        if(WriteProtection=="version_unsupported")return $"当前 {HostName} 运行 Claude Desktop {actualVersion}（版本只读）";
+        string reason=ReadOnlyReason(item);
+        if(reason!="")return reason;
+        if(window==null)return "切换模型需先核对原窗口";
+        if(window.Current!=item.Id)return "原窗口正在查看其他会话，请先切换原会话";
+        if(!window.Blank||staged.ContainsKey(item.Id))return "原窗口输入框已有内容，请先撤回或发送后再切换模型";
+        if(!window.ModelCallable)return "未在原窗口找到唯一的模型选择控件，暂不可切换";
+        return "当前窗口状态未通过核对，请重新核对原窗口";
+    }
+
+    void ModelPickerClick(object sender,RoutedEventArgs e)
+    {
+        if(chosen==null||busy||modal)return;
+        var menu=BuildModelMenu();
+        menu.IsOpen=true;
+    }
+    ContextMenu BuildModelMenu()
+    {
+        var menu=new ContextMenu{PlacementTarget=ModelPicker,Placement=PlacementMode.Top};
+        if(chosen is not Session item)return menu;
+        bool canSwitch=CanSwitchModel;
+        void AddOption(ItemsControl parent,ModelOption opt){
+            bool current=string.Equals(opt.Id,item.Model,StringComparison.Ordinal);
+            var row=new MenuItem{Header=opt.Label.Replace("_","__"),ToolTip=opt.Id,Tag=opt,IsChecked=current,
+                IsEnabled=canSwitch&&!current};
+            row.Click+=async (_,_)=>{
+                if(ReferenceEquals(chosen,item))await SwitchModelAsync(opt);
+            };
+            parent.Items.Add(row);
+        }
+        if(item.Model!=""&&!availableModels.Any(m=>m.Id==item.Model))
+            AddOption(menu,new(item.Model,item.DisplayModel));
+        foreach(var opt in availableModels.Where(m=>m.Section!="overflow"))AddOption(menu,opt);
+        if(availableModels.Any(m=>m.Section=="overflow")){
+            if(menu.Items.Count>0)menu.Items.Add(new Separator());
+            ItemsControl parent=menu;
+            if(availableModels.Count>8){
+                parent=new MenuItem{Header="更多模型"};
+                menu.Items.Add(parent);
+            }
+            foreach(var opt in availableModels.Where(m=>m.Section=="overflow"))AddOption(parent,opt);
+        }
+        if(menu.Items.Count==0)menu.Items.Add(new MenuItem{Header="当前会话源暂无模型记录",IsEnabled=false});
+        menu.Items.Add(new Separator());
+        menu.Items.Add(new MenuItem{Header=ModelHint(item),IsEnabled=false});
+        if(WriteProtection is "version_unsupported" or "host_unpinned"){
+            var manage=new MenuItem{Header=WriteProtection=="host_unpinned"?"前往主机管理固定计算机名…":"在主机管理中配置允许版本…"};
+            manage.Click+=async (_,_)=>await ManageHosts(false);
+            menu.Items.Add(manage);
+        }else if(window==null&&ReadOnlyReason(item)==""){
+            var check=new MenuItem{Header="立即核对原窗口"};
+            check.Click+=CheckClick;
+            menu.Items.Add(check);
+        }
+        return menu;
+    }
+
+    async Task SwitchModelAsync(ModelOption targetOption)
+    {
+        if(chosen is not Session target)return;
+        string id=target.Id;
+        var snapshot=window;
+        bool Allowed()=>!busy&&!modal&&chosen?.Id==id&&chosen.Model==target.Model&&ReferenceEquals(window,snapshot)&&
+            CanSwitchModel&&targetOption.Id!=target.Model&&availableModels.Contains(targetOption);
+        if(!Allowed())return;
+        string currentLabel=target.ModelSummary==""?"未知":target.ModelSummary;
+        if(!ConfirmAction("set_model",target,$"当前模型：{currentLabel}\n目标模型：{targetOption.Label}\n目标 ID：{targetOption.Id}")||
+           !Allowed())return;
+        Follow.IsChecked=false;
+        await Run($"正在切换模型为 {targetOption.Label}…",async()=>{
+            ShowAlert("");
+            Reply result;
+            try{result=await Request(new{action="set_model",id,current=id,model=targetOption.Id});}
+            finally{window=null;}
+            if(result.Error!=null){ReportError(result.Error);return;}
+            if(!result.Switched||result.Current!=id||result.Model!=targetOption.Id||
+               !await LoadList()||chosen?.Id!=id||chosen.Model!=targetOption.Id||chosen.State=="missing"){
+                ReportError("model_unverified");return;
+            }
+            Status.Text="模型已更新，操作前请重新核对原窗口。";
+            Notify($"已切换模型：{targetOption.Label}");
+        },remote:true);
+    }
+
     void UpdateComposer()
     {
+        ModelPicker.Visibility=ShowIf(chosen!=null);
+        ModelPicker.IsEnabled=chosen!=null&&!busy&&!modal;
         if(chosen is not Session target)return;
         string id=target.Id;
         var text=LocalText();
@@ -171,8 +269,12 @@ public partial class MainWindow
         TrimDraft.Visibility=ShowIf(TrimDraft.IsEnabled);
         DraftTitle.Text=has?(stageUnknown.Contains(id)?"远端草稿待核实":text==held?"草稿已放入原窗口":"本机内容已修改"):"本机草稿";
         DraftTitle.Foreground=Ink(has?"#985322":"#304B48");
-        LocalIcon.Visibility=LocalHint.Visibility=ShowIf(!armed);
+        ModelCaption.Text=target.DisplayModel==""?"模型":ModelPicker.MaxWidth>=165?target.ModelSummary:target.DisplayModel;
+        ModelPicker.ToolTip=$"当前模型：{target.DisplayModel}\nID：{target.Model}\n推理强度：{target.EffortLabel}\n{ModelHint(target)}";
+        LocalIcon.Visibility=ShowIf(!armed);
+        LocalHint.Visibility=ShowIf(!armed&&showLocalHint);
         LocalHint.Text=has?"远端草稿仍需核对":"仅保存在本机内存";
+        LocalIcon.ToolTip=LocalHint.Text;
         ExitMode.Visibility=ShowIf(armed);ExitMode.IsEnabled=!busy;
         Check.Style=(Style)FindResource(armed||reason!=""?"Quiet":"Primary");
         Check.Content=reason!=""?"刷新状态":armed?"重新核对":"核对原窗口";

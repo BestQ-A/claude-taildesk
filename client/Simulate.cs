@@ -142,7 +142,14 @@ public partial class MainWindow
         ExampleTurn(5,"assistant","在项目根目录运行这两条命令，即可检查消息读取和发送保护。\n\n"+
             "\u0060\u0060\u0060powershell\npython -B -m unittest discover -s tests -v\n& .\\tests\\button.ps1\n\u0060\u0060\u0060\n\n这些检查使用模拟数据，不会向原会话发送消息。")
     ];
+    static List<ModelOption> DemoModels(string source)=>source=="claude-3p"?
+        [new("claude-opus-5-6","Opus 5.6","opus","main","effort","config"),
+         new("custom-model-alpha","Alpha Model","sonnet","main","effort","config")]:
+        [new("claude-sonnet-5","Sonnet 5","sonnet","main","effort","catalog"),
+         new("claude-haiku-5","Haiku 5","haiku","overflow","none","catalog")];
+    readonly Dictionary<(string Host,string Source,string Id),ModelOption> demoSelections=[];
     Reply SimulatedWindow()=>new(){Current=fakeTarget,Composer=true,Version=HostProfile.DefaultDesktopVersion,
+        ModelCallable=true,ModelButton="Model: "+all.FirstOrDefault(s=>s.Id==fakeTarget)?.DisplayModel,
         Callable=true,Enabled=fakeDraft!="",Blank=fakeDraft=="",Links=[..all.Where(s=>s.Online).Select(s=>s.Id)]};
     bool SimulatedDecision(string action,Session target,string value)
     {
@@ -167,18 +174,34 @@ public partial class MainWindow
             if(op=="list"){
                 string source=selectedSource=="auto"?"claude-3p":selectedSource;
                 var thirdParty=fakeList??Examples();
-                var official=thirdParty.Take(3).ToList();
-                return new(){Live=true,Items=source=="claude-3p"?thirdParty:official,Source=source,SourcePath=source,
-                    Sources=new(){["claude-3p"]=new(true,thirdParty.Count),["claude-official"]=new(true,official.Count)},
+                var items=source=="claude-3p"?thirdParty:thirdParty.Take(3).ToList();
+                var options=DemoModels(source);
+                for(int i=0;i<items.Count;i++){
+                    var session=items[i];
+                    var model=demoSelections.GetValueOrDefault((ActiveHost!.Id,source,session.Id),options[i%options.Count]);
+                    // Retain fixture object identity across unchanged list refreshes.
+                    if(session.Model!=model.Id)
+                        items[i]=session with{Model=model.Id,ModelLabel=model.Label,Effort=model.Effort=="none"?"":i%2==0?"high":"max"};
+                }
+                return new(){Live=true,Items=items,Models=options,Source=source,SourcePath=source,
+                    Sources=selectedSource=="auto"?new(){["claude-3p"]=new(true,thirdParty.Count),["claude-official"]=new(true,Math.Min(3,thirdParty.Count))}:
+                        new(){[source]=new(true,items.Count)},
                     Host=ActiveHost!.ExpectedComputerName??ActiveHost.DisplayName,RunningVersion=HostProfile.DefaultDesktopVersion,
                     DesktopVersions=[HostProfile.DefaultDesktopVersion],AllowedVersionMatch=VersionAllowed(HostProfile.DefaultDesktopVersion)};
             }
             if(op=="read")return new(){Rows=fakeRows??ExampleRows(),Delivery=fakeDelivery,Attempt=fakeReceipt};
-            if(op=="check")return SimulatedWindow();
+            if(op is "check" or "observe")return SimulatedWindow();
             if(op=="cancel")return new(){Error=fakeCancelDisconnect?"auth":null};
             if(Field("current")!=fakeTarget)return new(){Error="changed"};
             if(op=="select"){fakeTarget=id;return new(){Current=id,Selected=true};}
             if(id!=fakeTarget)return new(){Error="changed"};
+            if(op=="set_model"){
+                if(fakeDraft!="")return new(){Error="occupied"};
+                var option=DemoModels(selectedSource).SingleOrDefault(m=>m.Id==Field("model"));
+                if(option==null)return new(){Error="invalid_model"};
+                demoSelections[(ActiveHost!.Id,selectedSource,id)]=option;
+                return new(){Current=id,Switched=true,Unchanged=chosen?.Model==option.Id,Model=option.Id,ModelButton="Model: "+option.Label};
+            }
             if(op=="draft"&&fakeDraft==""){fakeDraft=Field("text");return new(){Current=id,Staged=true};}
             if(Field("text")!=fakeDraft)return new(){Error="mismatch"};
             if(op=="clear"){fakeDraft="";return new(){Current=id,Cleared=true};}

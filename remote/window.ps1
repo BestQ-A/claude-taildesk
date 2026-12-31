@@ -1,4 +1,4 @@
-# Runs once in the existing Windows user session. All UIA operations are rooted
+﻿# Runs once in the existing Windows user session. All UIA operations are rooted
 # in one running Claude Desktop window. Never press keys or use the clipboard.
 $ErrorActionPreference = 'Stop'
 $pipe = [IO.Pipes.NamedPipeClientStream]::new('.','__PIPE__','InOut')
@@ -48,6 +48,99 @@ function Composer([bool]$allowPreview=$false) {
     $can=$control.TryGetCurrentPattern([Windows.Automation.InvokePattern]::Pattern,[ref]$inv)
     $pair=(@($win,$box,$ed,$control)|ForEach-Object {$_.GetRuntimeId() -join '.'}) -join '/'
     return @{editor=$ed;value=$v;text=$text;enabled=$control.Current.IsEnabled;button=$control;invoke=$inv;can=$can;pair=$pair}
+}
+function ModelTrigger {
+    $triggers=@(foreach ($btn in (Nodes $win ([Windows.Automation.ControlType]::Button))) {
+        $exp=$null
+        if (!$btn.Current.IsOffscreen -and $btn.Current.IsEnabled -and $btn.Current.Name -cmatch '^(Model:|模型[:：])\s*' -and
+            $btn.TryGetCurrentPattern([Windows.Automation.ExpandCollapsePattern]::Pattern,[ref]$exp)) {
+            @{button=$btn;expand=$exp;name=$btn.Current.Name.Trim()}
+        }
+    })
+    if ($triggers.Count -eq 1) {return $triggers[0]}
+    return $null
+}
+function ModelButton($mt) {
+    if ($mt) {return $mt.name.Substring(0,[Math]::Min($mt.name.Length,160))}
+    return ''
+}
+function Close-ModelMenu($mt) {
+    try {
+        if ($mt -and $mt.expand.Current.ExpandCollapseState -eq 'Expanded') {$mt.expand.Collapse()}
+    } catch {}
+}
+function ModelItems {
+    Nodes $win ([Windows.Automation.ControlType]::MenuItem) | Where-Object {
+        !$_.Current.IsOffscreen -and $_.Current.IsEnabled
+    }
+}
+function Find-ModelOption($label) {
+    $exact=@()
+    $prefix=@()
+    foreach ($el in (ModelItems)) {
+        $n=$el.Current.Name.Trim()
+        if ([string]::Equals($n,$label,[StringComparison]::OrdinalIgnoreCase)) {$exact+=$el}
+        elseif ($n.StartsWith($label,[StringComparison]::OrdinalIgnoreCase) -and
+                $n.Substring($label.Length) -match '^[\s·(（—-]') {$prefix+=$el}
+    }
+    if ($exact.Count) {return $exact}
+    return $prefix
+}
+function Switch-Model($id,$box) {
+    if (!$box -or $box.text -or $box.enabled) {return @{error='occupied'}}
+    $targetModel=$req.model
+    $targetLabel=$req.modelLabel
+    $entry=$req.guards | Where-Object {$_.id -ceq $id}
+    $raw=Get-Content -LiteralPath $entry.index -Encoding UTF8 -Raw | ConvertFrom-Json
+    $mt=ModelTrigger
+    if ($raw.model -is [string] -and $raw.model -ceq $targetModel) {
+        return @{current=$id;model=$targetModel;switched=$true;unchanged=$true;modelButton=(ModelButton $mt)}
+    }
+    if (!$mt) {return @{error='model_unavailable'}}
+    try {
+        if ($mt.expand.Current.ExpandCollapseState -eq 'Collapsed') {$mt.expand.Expand()}
+        $timer=[Diagnostics.Stopwatch]::StartNew()
+        while ($timer.ElapsedMilliseconds -lt 2500 -and !(ModelItems)) {Start-Sleep -Milliseconds 100}
+        $hits=@(Find-ModelOption $targetLabel)
+        if (!$hits.Count -and $req.modelSection -ceq 'overflow') {
+            $more=@(Find-ModelOption 'More models'; Find-ModelOption '更多模型')
+            if ($more.Count -gt 1) {return @{error='model_ambiguous'}}
+            if ($more.Count -eq 1) {
+                $p=$null
+                if ($more[0].TryGetCurrentPattern([Windows.Automation.ExpandCollapsePattern]::Pattern,[ref]$p)) {$p.Expand()}
+                elseif ($more[0].TryGetCurrentPattern([Windows.Automation.InvokePattern]::Pattern,[ref]$p)) {$p.Invoke()}
+                else {return @{error='model_unavailable'}}
+                $timer.Restart()
+                do {
+                    Start-Sleep -Milliseconds 100
+                    $hits=@(Find-ModelOption $targetLabel)
+                } while (!$hits.Count -and $timer.ElapsedMilliseconds -lt 1500)
+            }
+        }
+        if (!$hits.Count) {return @{error='model_not_found'}}
+        if ($hits.Count -ne 1) {return @{error='model_ambiguous'}}
+        $p=$null
+        $invoke=$hits[0].TryGetCurrentPattern([Windows.Automation.InvokePattern]::Pattern,[ref]$p)
+        if (!$invoke -and !$hits[0].TryGetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern,[ref]$p)) {
+            return @{error='model_unavailable'}
+        }
+        $box=Composer
+        if ($box -and ($box.text -or $box.enabled)) {return @{error='occupied'}}
+        if (!(Ready $id) -or (CurrentId) -cne $id) {return @{error='changed'}}
+        if ($invoke) {$p.Invoke()} else {$p.Select()}
+        for ($i=0;$i -lt 22;$i++) {
+            Start-Sleep -Milliseconds 350
+            try {
+                $after=Get-Content -LiteralPath $entry.index -Encoding UTF8 -Raw | ConvertFrom-Json
+                if ($after.sessionId -ceq $id -and $after.model -is [string] -and $after.model -ceq $targetModel -and (CurrentId) -ceq $id) {
+                    Close-ModelMenu (ModelTrigger)
+                    $afterBtn=ModelButton (ModelTrigger)
+                    return @{current=$id;model=$targetModel;switched=$true;modelButton=$afterBtn}
+                }
+            } catch {continue}
+        }
+        return @{error='model_unverified';current=$id}
+    } finally {Close-ModelMenu $mt}
 }
 function Links {
     foreach($link in (Nodes $win ([Windows.Automation.ControlType]::Hyperlink))) {
@@ -127,6 +220,13 @@ function Test-WindowRequest($request, [string]$computerName) {
             return @{error='invalid_versions'}
         }
     }
+    if ($request.action -ceq 'set_model') {
+        foreach ($value in @($request.model,$request.modelLabel)) {
+            if ($value -isnot [string] -or [string]::IsNullOrWhiteSpace($value) -or $value -match '[\x00-\x1f\x7f]') {
+                return @{error='invalid_model'}
+            }
+        }
+    }
 }
 function Test-WindowVersion($request, [string]$version) {
     $versions=$request.allowedVersions
@@ -137,7 +237,7 @@ function Test-WindowVersion($request, [string]$version) {
 function Operate {
     $denied=Test-WindowRequest $req $env:COMPUTERNAME
     if ($denied) {return $denied}
-    if ($req.action -cnotin @('check','observe','select','draft','clear','prepare','commit','refocus')) {
+    if ($req.action -cnotin @('check','observe','select','draft','clear','prepare','commit','refocus','set_model')) {
         return @{error='unknown'}
     }
     $here=(Get-Process -Id $PID).SessionId
@@ -175,12 +275,18 @@ function Operate {
     $box=Composer ($preview.Count -eq 1)
     if ($req.action -cin @('check','observe')){
         $all=@(Links)
-        return @{current=$current;links=@($all|ForEach-Object {$_.id});composer=[bool]$box;
+        $mt=ModelTrigger
+        return @{modelButton=(ModelButton $mt);modelCallable=[bool]$mt;current=$current;links=@($all|ForEach-Object {$_.id});composer=[bool]$box;
             blank=($box -and !$box.text -and !$box.enabled);version=$version;
             callable=[bool]$box.can;enabled=[bool]$box.enabled;pair=$box.pair;
             logon=(@(Get-Process LogonUI -ErrorAction Ignore|Where-Object SessionId -eq $here).Count -gt 0)}
     }
     $id=$req.id
+    if ($req.action -ceq 'set_model') {
+        if (!$current -or $id -cne $current -or $current -cne $req.current) {return @{error='changed'}}
+        if (!(Ready $id)) {return @{error='not_idle'}}
+        return Switch-Model $id $box
+    }
     if (!$current -or !$box -or $current -cne $req.current) {return @{error='changed'}}
     if (!(Ready $current) -or !(Ready $id)) {return @{error='not_idle'}}
     if ($req.action -eq 'select'){

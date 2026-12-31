@@ -29,6 +29,7 @@ jobs:
           $reports = Join-Path $env:RUNNER_TEMP 'claude-taildesk-guards'
           ./tests/button.ps1 -OutDir $reports
           ./tests/host-guards.ps1 -OutDir $reports
+          ./tests/model-menu.ps1
       - name: Public source privacy gate
         run: ./scripts/export-oss-repo.ps1 -CheckOnly
       - name: Release build

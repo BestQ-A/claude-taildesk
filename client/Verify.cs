@@ -107,7 +107,9 @@ public partial class MainWindow
             report.ExpectedHostMatch==!string.IsNullOrEmpty(ActiveHost.ExpectedComputerName)&&
             (report.ExpectedHostMatch!=true||string.Equals(ActiveHost.ExpectedComputerName,report.ComputerName,StringComparison.OrdinalIgnoreCase))&&
             report.PythonVersion.StartsWith("3.",StringComparison.Ordinal)&&report.OsPlatform=="win32"&&
-            report.Sources is {Count:2} sources&&sources.ContainsKey("claude-3p")&&sources.ContainsKey("claude-official")&&
+            report.Sources is {} sources&&report.ModelCount is >=0 and <=64&&
+            (ActiveHost.SessionSource=="auto"?sources.Count==2&&sources.ContainsKey("claude-3p")&&sources.ContainsKey("claude-official"):
+             sources.Count==1&&report.SelectedSource==ActiveHost.SessionSource)&&
             sources.TryGetValue(report.SelectedSource,out var source)&&source.Exists&&source.Count>0&&
             report.DesktopVersions!=null&&report.AllowedVersionMatch==VersionAllowed(report.RunningVersion));
         checks["session_source"]=report.SelectedSource;
@@ -132,9 +134,10 @@ public partial class MainWindow
             phase="list";
             await Run("检查列表",()=>Refresh());
             Expect("connected",connected&&all.Count>0&&all.All(x=>!x.Ready||x.Online));
-            Expect("doctor_list_consistent",string.Equals(report.ComputerName,bucket.ObservedHost,StringComparison.OrdinalIgnoreCase)&&
-                expected==selectedSource);
             bool primary=expected==report.SelectedSource;
+            Expect("doctor_list_consistent",string.Equals(report.ComputerName,bucket.ObservedHost,StringComparison.OrdinalIgnoreCase)&&
+                expected==selectedSource&&(!primary||availableModels.Count==report.ModelCount));
+            if(primary)checks["model_count"]=availableModels.Count;
             // The primary must pass every historical interaction check. Also exercise
             // the other edition's history when it has a selectable transcript.
             if(primary||all.Any(s=>s.Readable&&!s.Archived))await VerifySourceReading(primary);
@@ -143,6 +146,7 @@ public partial class MainWindow
             gitVerified|=git;
             coverage.Add(new{source=selectedSource,sessions=all.Count,readable=all.Count(s=>s.Readable),
                 online=all.Count(s=>s.Online),children=all.Count(s=>s.ParentId!=""),archived=all.Count(s=>s.Archived),
+                models=availableModels.Count,session_models=all.Count(s=>s.Model!=""),
                 git_calls=inspectionWorkspaceGit-before,workspace=git?"verified":"no_git_fixture"});
         }
         checks["sources_verified"]=coverage;
@@ -296,6 +300,8 @@ public partial class MainWindow
         await InspectSession(all[0]);
         Draft.Text=Example;
         await CaptureSample("sample");
+        Expect("sample_model_badge",ModelPicker.IsVisible&&ModelCaption.Text.Contains(chosen!.DisplayModel)&&
+            Sub.Text.Contains(chosen.ModelSummary)&&availableModels.Count==2);
         window=SimulatedWindow();
         fakeDraft=staged[chosen!.Id]=Example;UpdateDraftTab();
         window=SimulatedWindow();Toggle();

@@ -491,6 +491,115 @@ def activity_stamp(record):
     stamp = record.get("lastActivityAt") or record.get("createdAt")
     return int(stamp) if isinstance(stamp, (int, float)) and not isinstance(stamp, bool) and 0 < stamp < 253402300799999 else 0
 
+def model_id(value):
+    if not isinstance(value, str) or re.search(r"[\x00-\x1f\x7f]", value):
+        return ""
+    key = value.strip()
+    if not 1 <= len(key) <= 160 or "://" in key or clean(value) != value:
+        return ""
+    return key
+
+def format_model_label(model_id):
+    name = clean(model_id)
+    base = name.removesuffix("[1m]")
+    match = re.fullmatch(r"claude-(opus|sonnet|haiku|fable)-([0-9]+)(?:-([0-9]+))?", re.sub(r"-[0-9]{8}$", "", base))
+    if not match:
+        return name[:120]
+    family, major, minor = match.groups()
+    return (family.title() + " " + major + ("." + minor if minor else "") +
+            (" (1M)" if base != name else ""))[:120]
+
+def model_json(root, folder, filename):
+    # Anchor both the directory and the file. A redirected library is not a trust root.
+    path = root / folder / filename
+    limit = 2 << 20
+    try:
+        expected = root.parent.resolve(strict=True) / root.name / folder / filename
+        if path.resolve(strict=True) != expected or not trusted(path, root / folder):
+            return {}
+        info = path.stat()
+        if info.st_nlink != 1 or info.st_size > limit:
+            return {}
+        with path.open("rb") as stream:
+            if not os.path.samestat(info, os.fstat(stream.fileno())):
+                return {}
+            data = stream.read(limit + 1)
+        obj = json.loads(data) if len(data) <= limit else None
+        return obj if isinstance(obj, dict) else {}
+    except (OSError, ValueError, RuntimeError):
+        return {}
+
+def published_models(document, encoded):
+    try:
+        if encoded:
+            data = document.get("documentBytes")
+            if not isinstance(data, str) or len(data) > 4 << 20:
+                return []
+            raw = base64.b64decode(data, validate=True)
+            if len(raw) > 4 << 20:
+                return []
+            document = json.loads(raw)
+        models = document["surfaces"]["cc"]["model_selector_config"][0]["models"]
+        return models if isinstance(models, list) else []
+    except (ValueError, TypeError, KeyError, IndexError, RecursionError):
+        return []
+
+def model_entries(items, origin):
+    entries = {}
+    for item in items:
+        if not isinstance(item, dict):
+            continue
+        if origin == "config":
+            key, label, family = item.get("name"), item.get("labelOverride"), item.get("anthropicFamilyTier")
+            overflow, effort = False, True
+        elif origin == "catalog":
+            key, label, family = item.get("id"), item.get("name"), item.get("short_name")
+            thinking = item.get("thinking")
+            overflow = item.get("section") == "overflow"
+            effort = isinstance(thinking, dict) and thinking.get("type") == "effort"
+        else:
+            key, label, family = item.get("model"), "", ""
+            overflow, effort = False, False
+        key = model_id(key)
+        if not key or key in entries:
+            continue
+        # Never serialize nested config values or echo gateway addresses.
+        label = clean(str(label or "")).strip()[:120] if isinstance(label, (str, int, float)) else ""
+        if "://" in label:
+            label = ""
+        family = clean(family).lower() if isinstance(family, str) else ""
+        entries[key] = dict(id=key, label=label or format_model_label(key),
+                            family=family if re.fullmatch("[a-z0-9_-]{0,32}", family) else "",
+                            section="overflow" if overflow else "main",
+                            effort="effort" if effort else "none", source=origin)
+        if len(entries) == 64:
+            break
+    return list(entries.values())
+
+def load_model_catalog(source, records):
+    if source not in SOURCES:
+        return []
+    env, directory = SOURCES[source]
+    base = os.environ.get(env)
+    if base:
+        root = Path(base) / directory
+        if source == "claude-3p":
+            applied = model_json(root, "configLibrary", "_meta.json").get("appliedId")
+            if (isinstance(applied, str) and re.fullmatch(r"[A-Za-z0-9._-]{1,128}", applied)
+                    and not applied.startswith(".") and ".." not in applied):
+                items = model_json(root, "configLibrary", applied + ".json").get("inferenceModels")
+                if isinstance(items, list) and (entries := model_entries(items, "config")):
+                    return entries
+        for filename in ("published.json", "catalog.json"):
+            document = model_json(root, "model-catalog", filename)
+            entries = model_entries(published_models(document, filename == "published.json"), "catalog")
+            if entries:
+                return entries
+    if source == "claude-official":
+        items = records.values() if isinstance(records, dict) else records
+        return model_entries(sorted(items, key=activity_stamp, reverse=True), "observed")
+    return []
+
 class Catalog:
     def __init__(self, index, projects, source="claude-3p"):
         self.records, self.paths, self.files = {}, {}, {}
@@ -608,7 +717,7 @@ class Catalog:
             done.update(path)
         return links
 
-    def listing(self, states=None):
+    def listing(self, states=None, model_map=None):
         links=self._listing_links()
         items=[]
         for sid,m in self.records.items():
@@ -642,9 +751,14 @@ class Catalog:
                     except (TypeError,ValueError,OSError,OverflowError):
                         reason="clock"
             parent,kind=links.get(sid,("",""))
+            model = model_id(m.get("model"))
+            label = (model_map or {}).get(model, {}).get("label") or format_model_label(model)
+            effort = str(m.get("effort") or "").lower()
+            if effort not in ("low", "medium", "high", "xhigh", "max", "auto"):
+                effort = ""
             items.append(dict(id=sid, parentId=parent, spawnKind=kind, title=clean(str(m.get("title") or "未命名会话"))[:240],state=state,
                               project=clean(folder)[:100],archived=bool(m.get("isArchived")),
-                              stamp=activity_stamp(m),
+                              stamp=activity_stamp(m), model=model, modelLabel=label, effort=effort,
                               readable=bool(p),ready=ready,blockedReason=reason,waitSeconds=wait,
                               segments=len(self.segments(m))))
         return dict(items=sorted(items,key=lambda x:-x["stamp"]),invalid=self.invalid,live=states is not None)
@@ -1088,6 +1202,26 @@ def desktop(catalog, req, scripts, expected=None):
     action=req["action"]
     data={"action":action,"expectedHost":getattr(catalog,"expected_host",""),
           "sessionSource":catalog.source,"allowedVersions":getattr(catalog,"allowed_versions",DEFAULT_VERSIONS)}
+    if action == "set_model":
+        if not data["expectedHost"]:
+            return dict(error="host_unpinned")
+        if data["expectedHost"].upper() != os.environ.get("COMPUTERNAME", "").upper():
+            return dict(error="host")
+        if catalog.source not in SOURCES or req.get("sessionSource", catalog.source) != catalog.source:
+            return dict(error="invalid_source")
+        sid, target = req.get("id"), req.get("model")
+        if not isinstance(sid, str) or not LOCAL.fullmatch(sid) or sid != req.get("current"):
+            return dict(error="changed")
+        if not isinstance(target, str) or not target or model_id(target) != target:
+            return dict(error="invalid_model")
+        models = load_model_catalog(catalog.source, catalog.records)
+        entry = next((m for m in models if m["id"] == target), None)
+        if not entry:
+            return dict(error="invalid_model")
+        running = running_desktop_version()
+        if running not in data["allowedVersions"]:
+            return dict(error="version_unsupported", version=running)
+        data.update(model=entry["id"], modelLabel=entry["label"], modelSection=entry["section"])
     if action not in ("check","observe"):
         states=agent_states(catalog.source)
         guards=[]
@@ -1124,11 +1258,14 @@ def desktop(catalog, req, scripts, expected=None):
         result=json.loads(completed.stdout)
         if result.get("current") and result["current"] not in catalog.records:
             return dict(error="changed")
+        if "modelButton" in result:
+            button = clean(str(result["modelButton"]))
+            result["modelButton"] = "" if "://" in button else button[:160]
         return result
     except (OSError,ValueError,subprocess.TimeoutExpired):
         return dict(error="desktop")
 
-WINDOW_ACTIONS = ("check", "observe", "select", "draft", "clear", "prepare", "commit", "refocus")
+WINDOW_ACTIONS = ("check", "observe", "select", "draft", "clear", "prepare", "commit", "refocus", "set_model")
 DELIVERY_ACTIONS = ("prepare", "commit", "cancel", "track", "refocus")
 
 def read_policy(req, host):
@@ -1154,14 +1291,13 @@ def read_policy(req, host):
         return dict(ok=False, error="invalid_versions")
     return dict(expected=expected, source=source, versions=versions)
 
-def source_catalogs(source, projects, include_others=False):
+def source_catalogs(source, projects):
     catalogs = {}
     for key, (appdata, directory) in SOURCES.items():
-        selected = source == "auto" or key == source
-        if selected or include_others:
+        if source == "auto" or key == source:
             base = os.environ.get(appdata)
             index = Path(base) / directory / "claude-code-sessions" if base else None
-            catalogs[key] = Catalog(index, projects if selected else None, key)
+            catalogs[key] = Catalog(index, projects, key)
     return catalogs
 
 def choose_source(catalogs, running=None):
@@ -1182,13 +1318,14 @@ def source_summary(catalogs):
     return {key: dict(exists=cat.exists, count=len(cat.records)) for key, cat in catalogs.items()}
 
 def doctor(host, policy):
-    catalogs = source_catalogs("auto", None)
+    catalogs = source_catalogs(policy["source"], None)
     selected = resolve_source(catalogs, policy["source"], "doctor")
     installed = desktop_versions()
     running = running_desktop_version()
     return dict(ok=True, computerName=host, expectedHostMatch=bool(policy["expected"]),
                 pythonVersion=platform.python_version(), osPlatform=sys.platform,
                 sources=source_summary(catalogs),
+                modelCount=len(load_model_catalog(selected, catalogs[selected].records)),
                 selectedSource=selected, desktopVersions=installed, runningVersion=running,
                 allowedVersionMatch=running in policy["versions"], gitAvailable=bool(workspace_git_executable()),
                 powershellAvailable=bool(powershell_path()))
@@ -1209,13 +1346,14 @@ def handle_request(req, scripts, flows):
         return dict(error="unknown")
     if action in WORKSPACE_ACTIONS and req.keys() - {"action", "id", "path", "expectedHost", "sessionSource", "allowedVersions"}:
         return dict(error="invalid_path")
-    if action in WINDOW_ACTIONS:
+    # Validate the target against the source before even the read-only version probe.
+    if action in WINDOW_ACTIONS and not (action == "set_model" and "id" in req):
         running = running_desktop_version()
         if running not in policy["versions"]:
             for flow in flows.values():
                 flow.ticket = None
             return dict(error="version_unsupported", version=running)
-    catalogs = source_catalogs(policy["source"], Path.home()/".claude"/"projects", include_others=action == "list")
+    catalogs = source_catalogs(policy["source"], Path.home()/".claude"/"projects")
     source = resolve_source(catalogs, policy["source"], action)
     catalog = catalogs[source]
     catalog.expected_host = policy["expected"]
@@ -1223,7 +1361,9 @@ def handle_request(req, scripts, flows):
     if action == "list":
         running = running_desktop_version()
         # The agent registry probe is read-only. It never opens, focuses or invokes a window.
-        result = catalog.listing(agent_states(source) if catalog.exists else None)
+        models = load_model_catalog(source, catalog.records)
+        result = catalog.listing(agent_states(source) if catalog.exists else None, {m["id"]: m for m in models})
+        result["models"] = models
         return dict(result, host=host, source=source, sourcePath=source, sources=source_summary(catalogs), runningVersion=running,
                     desktopVersions=desktop_versions(), writableDefault=running in DEFAULT_VERSIONS,
                     allowedVersionMatch=running in policy["versions"])

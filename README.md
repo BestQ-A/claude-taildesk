@@ -23,11 +23,21 @@ pwsh -File scripts/doctor.ps1 -Target workstation-a -ExpectedHost WORKSTATION-A 
 
 ### 切换会话源 / Session source
 
-点击主窗口左上角的主机名，可直接选择「自动检测」「第三方 Code」或「官方 Code」。菜单显示各源的有效索引条数，自动模式还会标出当前来源。已配置主机的选择会写入主机配置文件。临时 `--host` 目标的快速切换仅在本次运行中生效。
+点击主窗口左上角的主机名，可直接选择「自动检测」「第三方 Code」或「官方 Code」。自动检测时菜单显示两源的有效索引条数和当前来源。固定来源后只查询该来源。已配置主机的选择会写入主机配置文件。临时 `--host` 目标的快速切换仅在本次运行中生效。
 
 自动检测优先选择有记录的来源。两个源都有记录时，先看哪个源的 Claude CLI 正在运行，再依次比较最近的未归档会话活动时间、含归档的最近活动时间、索引文件修改时间和记录数。活动时间缺失时使用创建时间。条件相同时优先已有目录，最后优先第三方 Code。
 
 连接后刷新会沿用已选定的来源。从自动模式固定到当前来源会保留连接和草稿。切换到其他来源或从固定来源返回自动检测前，请先处理本机和远端草稿，并核实待确认的操作。返回自动检测会重新选源。
+
+### 查看和切换模型 / Session models
+
+打开会话，标题下方和工作区「概览」会显示模型名称与推理强度。悬停草稿栏的模型按钮可查看完整 ID 和只读原因。点击按钮可浏览候选项，勾选项是当前模型。
+
+第三方 Code 优先只读解析当前生效的 `configLibrary`，缺少有效项时读取同源 `model-catalog`。官方 Code 读取自己的 `model-catalog`，无有效目录时按最近活动列出曾用模型。曾用模型可能已下架，实际切换还需在原窗口找到唯一匹配项。客户端不接收网关地址、认证配置或密钥。
+
+1. 确认主机已固定计算机名、运行版本在允许范围内。选择在线空闲会话，点击「核对原窗口」。原窗口须停在同一会话，输入框为空且没有待处理的远端草稿。
+2. 点击模型，核对当前模型、目标名称和 ID，再点「确认切换模型」。客户端通过独立的 UI Automation 菜单操作发起 `set_model`。无需清空本机草稿，不会发送消息。
+3. 切换后客户端复查会话索引和原页面，再刷新列表。若结果未确认，请先刷新并核对原窗口。后续放入草稿或发送前需重新核对。
 
 ### 数据目录 / Data directory
 
@@ -66,14 +76,15 @@ flowchart LR
 python -B -m unittest discover -s tests -v
 pwsh -File tests/button.ps1 -OutDir checks/local
 pwsh -File tests/host-guards.ps1 -OutDir checks/local
+pwsh -File tests/model-menu.ps1
 pwsh -File scripts/doctor.ps1 -Offline -Json
 pwsh -File scripts/export-oss-repo.ps1 -CheckOnly
 dotnet build client/ClaudeTailDesk.csproj -c Release
 ```
 
-应用提供 `--self-test` 离线验收和 `--sample` 合成样本。可用 `--out-dir checks/local` 指定输出，并用 `--check --host workstation-a` 验收只读真机连接。整机验收要求目标具有层级会话和可读工作区。自动源模式在一次体检后检查存在的两个逻辑源，并验证至少一个源的 Git 工作区。显式指定会话源时，仅加载所选源的会话与转录，另一源只统计索引。
+应用提供 `--self-test` 离线验收和 `--sample` 合成样本。可用 `--out-dir checks/local` 指定输出，并用 `--check --host workstation-a` 验收只读真机连接。整机验收要求目标具有层级会话和可读工作区。自动源模式在一次体检后检查存在的两个逻辑源，并验证至少一个源的 Git 工作区。显式指定会话源时，仅加载所选源的索引、模型与转录。
 
-维护者可在拥有冻结历史证据的完整工作树运行 `pwsh -File scripts/verify-release.ps1 -Version 2.0.2 -SkipLive` 做离线发布验收。真机验收时，用 `-Host workstation-a` 指定目标并省略 `-SkipLive`。公开源代码导出排除私有历史产物、工作记录及真机证据，公开 CI 执行源代码和离线守卫检查。运行 `pwsh -File scripts/export-oss-repo.ps1` 可在版本化发布子目录生成公开树和附带 SHA-256 清单的 `claude-taildesk-2.0.2-source.zip`。
+维护者可在拥有冻结历史证据的完整工作树运行 `pwsh -File scripts/verify-release.ps1 -Version 2.1.0 -SkipLive` 做离线发布验收。真机验收时，用 `-Host workstation-a` 指定目标并省略 `-SkipLive`。公开源代码导出排除私有历史产物、工作记录及真机证据，公开 CI 执行源代码和离线守卫检查。运行 `pwsh -File scripts/export-oss-repo.ps1` 可在版本化发布子目录生成公开树和附带 SHA-256 清单的 `claude-taildesk-2.1.0-source.zip`。
 
 ## 许可 / License
 

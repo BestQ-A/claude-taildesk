@@ -51,7 +51,7 @@ internal static class HostModelChecks
             ["claude-3p"]=new(true, 8), ["claude-official"]=new(true, 3)
         }, SelectedSource:host.SessionSource, DesktopVersions:[HostProfile.DefaultDesktopVersion],
         AllowedVersionMatch:true, GitAvailable:true, PowershellAvailable:true,
-        RunningVersion:HostProfile.DefaultDesktopVersion);
+        RunningVersion:HostProfile.DefaultDesktopVersion, ModelCount:2);
 
     internal static HostManagerDialog SampleDialog()
     {

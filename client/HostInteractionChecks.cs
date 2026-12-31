@@ -128,9 +128,12 @@ public partial class MainWindow
             webHost.CurrentUrl==null&&WebAddress.Text==""&&filePath==""&&FilePreview.Child==null&&rootHash==""&&
             Network.Text.StartsWith("官方 Code")&&HostSwitcher.ToolTip.ToString()!.Contains("官方 Code")&&
             SourceEntries()[2].IsChecked;
+        Expect("model_source_official",availableModels.SequenceEqual(DemoModels("claude-official"))&&
+            all.All(s=>availableModels.Any(m=>m.Id==s.Model)));
         // An old, empty auto route must not pin the next list to the previous edition.
         hostDrafts[Endpoint(host)]=new(){Source="claude-official"};
         await SwitchSessionSource("auto");
+        Expect("model_source_auto",availableModels.SequenceEqual(DemoModels("claude-3p")));
         Expect("host_source_quick_switch",switched&&ActiveHost==host&&profiles.Resolve(host.Id)==host&&
             profiles.DefaultHostId==saved.DefaultHostId&&profiles.Hosts.Take(saved.Hosts.Count).SequenceEqual(saved.Hosts)&&
             !hostDrafts.ContainsKey(Endpoint(official))&&hostGeneration==epoch+2&&selectedSource=="claude-3p"&&
@@ -158,7 +161,7 @@ public partial class MainWindow
             menu.Items[7] is MenuItem {Header:"管理主机与 Tailscale…",IsEnabled:true}&&
             menu.Items[8] is MenuItem {Header:"一键体检当前主机",IsEnabled:true});
         Expect("host_header_identity",HostNameLabel.Text==first.DisplayName&&TransportBadge.Text.Contains("直连")&&
-            Network.Text.Contains("第三方 Code")&&Title==first.DisplayName+" · Claude 会话 2.0");
+            Network.Text.Contains("第三方 Code")&&Title==first.DisplayName+" · Claude 会话 2.1");
         Expect("host_switch_initial_draft",LocalText()==Example&&drafts[id]==Example&&staged[id]==Example);
         bool Refused()=>!BindHost(second)&&ActiveHost==first&&hostGeneration==epoch&&chosen==item&&LocalText()==Example;
         locking=true;Toggle();
@@ -199,12 +202,15 @@ public partial class MainWindow
         var snapshot=window;
         Expect("host_switch_atomic_generation",BindHost(second)&&hostGeneration==epoch+1&&!IsCurrentHost(epoch)&&
             !busy&&!connected&&window==null&&chosen==null&&all.Count==0&&Sidebar.Items.Count==0&&turns.Count==0);
+        Expect("model_host_reset",availableModels.Count==0&&!ModelPicker.IsVisible);
         Expect("host_switch_workspace_reset",!ReferenceEquals(webServer,proxy)&&proxy.LoopPrefix==null&&
             webServer.LoopPrefix==null&&WebAddress.Text==""&&webHost.CurrentUrl==null&&filePath==""&&
             FilePreview.Child==null&&directories.Count==0&&GitBranch.Text==""&&rootHash=="");
         Expect("host_draft_bucket_empty",drafts.Count==0&&staged.Count==0&&LocalText()==""&&!Draft.CanUndo&&HasUnsaved);
         await Run("B",()=>Refresh());
         await InspectSession(all.Single(s=>s.Id==id));
+        Expect("model_host_reload",availableModels.SequenceEqual(DemoModels("claude-official"))&&
+            !availableModels.Any(m=>m.Id=="custom-model-alpha"));
         Expect("host_same_session_isolated",Listed&&Draft.Text==""&&!Draft.CanUndo&&
             !staged.ContainsKey(id)&&!SubmitOriginal.IsEnabled&&window==null&&HostName==second.DisplayName&&
             SourceLabel=="官方 Code"&&TransportBadge.Text.Contains("中继")&&!Title.Contains(first.DisplayName));
@@ -228,11 +234,16 @@ public partial class MainWindow
         await InspectSession(all.Single(s=>s.Id==id));
         int start=simulatedCalls.Count;
         Press(Check);
+        Expect("model_unpinned_guidance",BuildModelMenu().Items.OfType<MenuItem>().Any(i=>i.IsEnabled&&Equals(i.Header,"前往主机管理固定计算机名…")));
         Expect("host_unpinned_read_only",connected&&pageOk&&LocalText()=="draft B"&&WriteProtection=="host_unpinned"&&
             !CanControl(chosen!)&&window==null&&simulatedCalls.Skip(start).SequenceEqual(["list","read"])&&
             (await Request(new{action="check"})).Error=="host_unpinned");
         await SwitchHost(second with{AllowedDesktopVersions=["1.2.3"]});
         await InspectSession(all.Single(s=>s.Id==id));
+        var modelRows=BuildModelMenu().Items.OfType<MenuItem>().ToArray();
+        Expect("model_version_guidance",modelRows.Any(i=>i.IsEnabled&&Equals(i.Header,"在主机管理中配置允许版本…"))&&
+            modelRows.Any(i=>!i.IsEnabled&&i.Header.ToString()!.Contains("版本只读"))&&
+            modelRows.Where(i=>i.Tag is ModelOption).All(i=>!i.IsEnabled));
         Expect("host_version_read_only",WriteProtection=="version_unsupported"&&Network.Text.Contains("版本只读")&&
             RemoteInfo.Text.Contains(HostProfile.DefaultDesktopVersion)&&!CanControl(chosen!)&&
             (await Request(new{action="draft"})).Error=="version_unsupported");
@@ -266,7 +277,7 @@ public partial class MainWindow
         confirm.Close();
         await CheckSourceSwitch();
         await SwitchHost(null);
-        Expect("host_first_run_guidance",Title=="Claude TailDesk · 跨机工作台 2.0"&&HostName=="Claude TailDesk"&&AddFirstHost.IsVisible&&
+        Expect("host_first_run_guidance",Title=="Claude TailDesk · 跨机工作台 2.1"&&HostName=="Claude TailDesk"&&AddFirstHost.IsVisible&&
             EmptyTitle.Text.Contains("第一台")&&!RefreshButton.IsEnabled&&HostSwitcher.IsEnabled);
         SetInspector(false);collapsed=false;
         await SwitchHost(first with{DisplayName=new string('测',48)});

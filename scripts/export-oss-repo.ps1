@@ -2,7 +2,8 @@
 [CmdletBinding(DefaultParameterSetName = 'Export')]
 param(
     [Parameter(Mandatory, ParameterSetName = 'Check')][switch]$CheckOnly,
-    [Parameter(ParameterSetName = 'Export')][string]$OutputDirectory
+    [Parameter(ParameterSetName = 'Export')][Alias('OutDir')][string]$OutputDirectory,
+    [Parameter(ParameterSetName = 'Export')][string]$Version
 )
 
 $ErrorActionPreference = 'Stop'
@@ -13,7 +14,7 @@ $required = @(
     '.github/ISSUE_TEMPLATE/bug_report.md','.github/ISSUE_TEMPLATE/feature_request.md',
     '.github/PULL_REQUEST_TEMPLATE.md','client/ClaudeTailDesk.csproj','client/app.ico','remote/reader.py',
     'scripts/setup-remote-host.ps1','scripts/doctor.ps1','scripts/export-oss-repo.ps1',
-    'scripts/verify-release.ps1','tests/button.ps1','tests/host-guards.ps1'
+    'scripts/verify-release.ps1','tests/button.ps1','tests/host-guards.ps1','tests/model-menu.ps1'
 )
 $textExtensions = @('.cs','.csproj','.xaml','.ps1','.py','.md','.yml','.yaml','.json','.txt','.props','.targets')
 $utf8 = [Text.UTF8Encoding]::new($false, $true)
@@ -124,7 +125,11 @@ if ($CheckOnly) {
 }
 
 $project = [xml]($utf8.GetString($bytesByName['client/ClaudeTailDesk.csproj']).TrimStart([char]0xFEFF))
-$version = $project.Project.PropertyGroup.Version
+$projectVersion = $project.Project.PropertyGroup.Version
+if ($PSBoundParameters.ContainsKey('Version') -and $Version -cne $projectVersion) {
+    throw 'Export version does not match the project version.'
+}
+$version = $projectVersion
 if ($version -cnotmatch '^[0-9]+\.[0-9]+\.[0-9]+$') { throw 'Invalid release version in the project file.' }
 $defaultParent = Join-Path $root 'releases'
 if (!$OutputDirectory) { $OutputDirectory = Join-Path $defaultParent "oss-$version" }

@@ -21,7 +21,14 @@ function Test-InteractiveRequest($inputRequest, [string]$computerName) {
             return @{error='invalid_versions'}
         }
     }
-    if ($inputRequest.action -cnotin @('check','observe','select','draft','clear','prepare','commit','refocus')) {
+    if ($inputRequest.action -ceq 'set_model') {
+        foreach ($value in @($inputRequest.model,$inputRequest.modelLabel)) {
+            if ($value -isnot [string] -or [string]::IsNullOrWhiteSpace($value) -or $value -match '[\x00-\x1f\x7f]') {
+                return @{error='invalid_model'}
+            }
+        }
+    }
+    if ($inputRequest.action -cnotin @('check','observe','select','draft','clear','prepare','commit','refocus','set_model')) {
         return @{error='unknown'}
     }
 }

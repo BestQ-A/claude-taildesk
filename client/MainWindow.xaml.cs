@@ -46,6 +46,8 @@ public partial class MainWindow : Window
     readonly ViewPreferences prefs;
     readonly bool testing, sample, offline;
     List<Session> all=[];
+    List<ModelOption> availableModels=[];
+    bool showLocalHint;
     Dictionary<string,HostSourceInfo> observedSources=[];
     SessionTree? tree;
     Session? chosen;
@@ -298,6 +300,7 @@ public partial class MainWindow : Window
         connected=true;networkFailure=alert="";
         lastListTick=NowTick;lastListTime=DateTime.Now;
         refreshAfterAppend=false;
+        availableModels=response.Models??[];
         listingLive=response.Live;invalid=response.Invalid;
         var previous=chosen;
         var missing=all.Where(s=>(drafts.ContainsKey(s.Id)||staged.ContainsKey(s.Id)||pendingTexts.ContainsKey(s.Id)) &&
@@ -311,7 +314,7 @@ public partial class MainWindow : Window
             if(Follow.IsChecked==true&&previous.State=="busy"&&chosen?.State is "idle" or "waiting")
                 Remind(chosen.State=="waiting");
             if(chosen==null||!chosen.Ready||chosen.Stamp!=previous.Stamp||chosen.Title!=previous.Title||
-                chosen.Project!=previous.Project)window=null;
+                chosen.Project!=previous.Project||chosen.Model!=previous.Model)window=null;
         }
         Refilter();
         UpdateHostHeader();
@@ -391,8 +394,9 @@ public partial class MainWindow : Window
         Heading.Text=chosen.Title;Heading.ToolTip=chosen.Title;
         Activity.Text=chosen.Activity;StateDot.Fill=Ink(chosen.Color);
         Activity.Foreground=Ink(chosen.Online?chosen.Color:"#647174");
-        Sub.Text=$"{SourceLabel}   /   {chosen.Group}   /   {chosen.Suffix}"+(chosen.Segments>1?$"   /   {chosen.Segments} 段":"");
-        Sub.ToolTip=$"{HostName} · {HostContext}\n{chosen.Group}\n{chosen.Id}";
+        string model=chosen.ModelSummary==""?"":$"{chosen.ModelSummary}   /   ";
+        Sub.Text=$"{SourceLabel}   /   {chosen.Group}   /   {model}{chosen.Suffix}"+(chosen.Segments>1?$"   /   {chosen.Segments} 段":"");
+        Sub.ToolTip=$"{HostName} · {HostContext}\n{chosen.Group}\n{chosen.Id}"+(chosen.Model==""?"":$"\n{chosen.Model}");
         SetFooterHint();
     }
     void SetFooterHint()
@@ -532,6 +536,8 @@ public partial class MainWindow : Window
         if(compact&&chosen!=null&&Workspace.ActualWidth<=0)collapsed=true;
         double room=ArrangeInspector();
         bool small=room<690;
+        ModelPicker.MaxWidth=room<540?130:room<690?165:220;
+        showLocalHint=room>=640;
         Follow.Content=small?"":"跟随更新";
         BarLine.Visibility=ShowIf(!small&&chosen!=null);
         Latest.Content=small?"最新":"查看最新";

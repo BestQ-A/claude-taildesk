@@ -24,7 +24,7 @@ public partial class MainWindow
         phase="list";
         Expect("versioned_launch",InstanceName==@"Local\ClaudeTailDesk."+ClientVersion.ToString(2)&&
             Title==HostName+" · Claude 会话 "+ClientVersion.ToString(2));
-        Expect("taildesk_mutex",InstanceName==@"Local\ClaudeTailDesk.2.0");
+        Expect("taildesk_mutex",InstanceName==@"Local\ClaudeTailDesk.2.1");
         var assembly=typeof(MainWindow).Assembly;
         Expect("taildesk_resources",assembly.GetName().Name=="ClaudeTailDesk"&&Icon!=null&&
             new[]{"TailDesk.Reader","TailDesk.Host","TailDesk.UI"}.All(name=>assembly.GetManifestResourceInfo(name)!=null));
@@ -39,6 +39,7 @@ public partial class MainWindow
         ResetFiltersNow();
         await InspectSession(all[0]);
         Expect("initial_off",turns.Count==4&&window==null&&!Stage.IsEnabled&&!SubmitOriginal.IsEnabled);
+        await CheckModelPicker();
         int before=chosen!.GetHashCode();
         ChangeDraft(Example);
         Expect("stable_selection_hash",before==chosen.GetHashCode());
@@ -860,6 +861,89 @@ public partial class MainWindow
             Expect("diagnostic_recovery",connected&&pageOk&&networkFailure==""&&LocalText()==local&&window==null);
         }
     }
+    async Task CheckModelPicker()
+    {
+        phase="models";
+        var current=chosen!;
+        var target=availableModels[1];
+        MenuItem[] Rows()=>BuildModelMenu().Items.OfType<MenuItem>().ToArray();
+        var rows=Rows();
+        Expect("model_heading",current.ModelSummary=="Opus 5.6 (High)"&&Sub.Text.Contains(current.ModelSummary)&&
+            Sub.ToolTip.ToString()!.Contains(current.Model)&&ModelCaption.Text.Contains(current.DisplayModel));
+        OverviewTab.IsChecked=true;
+        SetInspector(true);
+        UpdateWorkspaceLinks();
+        Expect("model_overview",Descendants<TextBlock>(OverviewRows).Any(t=>t.Text=="模型："+current.ModelSummary));
+        SetInspector(false);
+        Expect("model_unchecked",ModelPicker.IsEnabled&&rows.Count(i=>i.Tag is ModelOption)==2&&
+            rows[0].IsChecked&&rows.All(i=>i.Tag==null||!i.IsEnabled)&&
+            rows.Any(i=>Equals(i.Header,"切换模型需先核对原窗口")&&!i.IsEnabled));
+        rows.Single(i=>Equals(i.Header,"立即核对原窗口")).RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
+        rows=Rows();
+        Expect("model_ready",CanSwitchModel&&window!.ModelButton.Contains(current.DisplayModel)&&
+            !rows[0].IsEnabled&&rows[1].IsEnabled&&!rows[1].IsChecked);
+        var saved=availableModels;
+        availableModels=[target with{Section="overflow"},..Enumerable.Range(1,8).Select(i=>new ModelOption($"demo-{i}",$"Demo {i}"))];
+        rows=Rows();
+        Expect("model_absent_and_overflow",rows[0].IsChecked&&!rows[0].IsEnabled&&Equals(rows[0].Header,current.DisplayModel)&&
+            rows.Single(i=>Equals(i.Header,"更多模型")).Items[0] is MenuItem {IsEnabled:true,IsChecked:false});
+        availableModels=saved;
+        Draft.Text="  草稿第一行\r\n第二行  ";
+        string original=Draft.Text;
+        int start=simulatedCalls.Count;
+        decisions.Enqueue("cancel");
+        await SwitchModelAsync(target);
+        Expect("model_cancel",simulatedCalls.Count==start&&CanSwitchModel&&Draft.Text==original);
+        staged[current.Id]=Example;
+        await SwitchModelAsync(target);
+        bool blockedStaged=!CanSwitchModel&&!Rows()[1].IsEnabled;
+        staged.Clear();
+        window!.Blank=false;
+        await SwitchModelAsync(target);
+        bool blockedText=!CanSwitchModel&&!Rows()[1].IsEnabled;
+        window.Blank=true;window.ModelCallable=false;
+        await SwitchModelAsync(target);
+        Expect("model_occupied",blockedStaged&&blockedText&&!Rows()[1].IsEnabled&&simulatedCalls.Count==start);
+        window.ModelCallable=true;
+        foreach(string code in new[]{"model_not_found","model_unverified","invalid_model","model_ambiguous","model_unavailable"}){
+            fakeError=code;
+            decisions.Enqueue("set_model");
+            await SwitchModelAsync(target);
+            Expect("model_error_"+code,window==null&&alert==Error(code)&&alert.Contains("模型")&&Draft.Text==original);
+            fakeError=null;
+            Press(Check);
+        }
+        start=simulatedCalls.Count;
+        decisions.Enqueue("set_model");
+        Follow.IsChecked=true;
+        await SwitchModelAsync(target);
+        Expect("model_switch_confirmed",simulatedCalls.Skip(start).SequenceEqual(["set_model","list"])&&
+            chosen!.Model==target.Id&&ModelCaption.Text.Contains(target.Label)&&Sub.Text.Contains(target.Label)&&
+            Draft.Text==original&&window==null&&!CanSwitchModel&&Follow.IsChecked==false&&ToastText.Text.Contains(target.Label));
+        Press(Check);
+        demoSelections.Clear();
+        await LoadList();
+        Expect("model_external_change_invalidates",window==null&&chosen!.Model==current.Model&&Draft.Text==original);
+        Press(Check);
+        delayedList=new(TaskCreationOptions.RunContinuationsAsynchronously);
+        decisions.Enqueue("set_model");
+        var pending=SwitchModelAsync(target);
+        bool locked=busy&&locking&&window==null&&!ModelPicker.IsEnabled;
+        var stale=delayedList;
+        delayedList=null;
+        demoSelections.Clear();
+        stale.SetResult(await FakeRequest(new{action="list"}));
+        await pending;
+        Expect("model_stale_list",locked&&alert==Error("model_unverified")&&chosen!.Model==current.Model&&
+            window==null&&Draft.Text==original);
+        ShowAlert("");
+        Draft.Text="";
+        var prompt=new ActionDialog("set_model",current,target.Label);
+        Expect("model_dialog",prompt.Prompt.Text=="切换远端会话模型"&&Equals(prompt.Yes.Content,"确认切换模型")&&
+            prompt.No.IsDefault&&prompt.No.IsCancel&&prompt.Description.Text.Contains("不会发送消息"));
+        prompt.Close();
+    }
+
     async Task CheckDraftFlow()
     {
         phase="composer";
@@ -1410,6 +1494,8 @@ public partial class MainWindow
             if(submit.X>Workspace.ActualWidth+1||submit.Y>Workspace.ActualHeight+1||
                 SubmitOriginal.ActualWidth<70||Scroll.ActualHeight<98||ExitMode.ActualWidth<53)
                 throw new InvalidOperationException("layout");
+            if(dimensions.Item1==740)Expect("model_narrow",ModelPicker.IsVisible&&ModelPicker.ActualWidth>=48&&Check.IsVisible&&
+                FitsWithin(Ops,ModelPicker,ExitMode,Check,Undo,SubmitOriginal)&&LocalHint.Visibility==Visibility.Collapsed);
             Expect("layout_staged_controls",Fits(ExitMode,Check,Undo,SubmitOriginal,RemoteInfo,Draft,ClearDraft,DraftCount,
                 Heading,Pin,Find,Follow,Latest,More,Scroll,Jump,Status));
             Draft.Text="  测试内容\n";OpenFind();

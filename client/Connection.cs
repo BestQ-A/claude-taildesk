@@ -10,9 +10,18 @@ using System.Windows;
 
 namespace ClaudeTailDesk;
 
+public sealed record ModelOption(string Id,string Label,string Family="",string Section="main",string Effort="",string Source="");
+
 public sealed record Session(string Id,string Title,string Project,bool Archived,long Stamp,bool Readable,
     bool Ready,int Segments,string State) : INotifyPropertyChanged
 {
+    public string Model {get;init;}="";
+    public string ModelLabel {get;init;}="";
+    public string Effort {get;init;}="";
+    [JsonIgnore] public string DisplayModel=>!string.IsNullOrEmpty(ModelLabel)?ModelLabel:Model;
+    [JsonIgnore] public string EffortLabel=>Effort switch{
+        "low"=>"Low","medium"=>"Medium","high"=>"High","xhigh"=>"XHigh","max"=>"Max","auto"=>"Auto",_=>""};
+    [JsonIgnore] public string ModelSummary=>DisplayModel==""?"":EffortLabel==""?DisplayModel:$"{DisplayModel} ({EffortLabel})";
     public string BlockedReason {get;init;}="";
     public int WaitSeconds {get;init;}
     public string ParentId {get;init;}="";
@@ -83,6 +92,12 @@ public sealed class Reply {
     public string? RunningVersion {get;set;}
     public bool AllowedVersionMatch {get;set;}
     public bool WritableDefault {get;set;}
+    public List<ModelOption> Models {get;set;}=[];
+    public string ModelButton {get;set;}="";
+    public bool ModelCallable {get;set;}
+    public bool Switched {get;set;}
+    public bool Unchanged {get;set;}
+    public string Model {get;set;}="";
     public List<Session> Items {get;set;}=[];
     public bool Live {get;set;}
     public int Invalid {get;set;}

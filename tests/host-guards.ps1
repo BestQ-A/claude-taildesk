@@ -62,6 +62,11 @@ function Add-Type {
 }
 
 $cases = @(
+    @{Name='model_pin'; Override=@{action='set_model';expectedHost=''}; Error='host_unpinned'}
+    @{Name='model_version'; Override=@{action='set_model';model='custom-model-alpha';modelLabel='Alpha Model'}; Error='version_unsupported'; Window=$true}
+    @{Name='model_auto'; Override=@{action='set_model';sessionSource='auto'}; Error='invalid_source'}
+    @{Name='model_missing'; Override=@{action='set_model';modelLabel='Alpha Model'}; Error='invalid_model'}
+    @{Name='model_control'; Override=@{action='set_model';model='custom-model-alpha';modelLabel="Alpha`nModel"}; Error='invalid_model'}
     @{Name='empty_pin'; Override=@{expectedHost=''}; Error='host_unpinned'}
     @{Name='wrong_host'; Override=@{expectedHost='GPU-NODE-B'}; Error='host'}
     @{Name='source_traversal'; Override=@{sessionSource='../../outside'}; Error='invalid_source'}

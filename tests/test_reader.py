@@ -1,5 +1,5 @@
 """No network, model calls or desktop interactions."""
-import io, json, os, sys, tempfile, time, unittest, uuid
+import base64, gzip, io, json, os, sys, tempfile, time, unittest, uuid
 from pathlib import Path
 from unittest.mock import patch
 
@@ -30,6 +30,75 @@ class TestReader(unittest.TestCase):
     def line(self,text,cli=None):
         return json.dumps(dict(type="assistant",sessionId=cli or self.cli,uuid="last",
             message=dict(role="assistant",content=text,stop_reason="end_turn")),ensure_ascii=False).encode("utf8")+b"\n"
+    def test_session_model_and_effort(self):
+        for name in ("low", "medium", "high", "xhigh", "max", "auto", "bad"):
+            self.meta.update(model="claude-opus-5-6", effort=name.upper())
+            self.index()
+            cat = self.cat()
+            row = cat.listing(model_map={"claude-opus-5-6": {"label":"Alpha Model"}})["items"][0]
+            self.assertEqual((row["model"], row["modelLabel"], row["effort"]),
+                             ("claude-opus-5-6", "Alpha Model", name if name != "bad" else ""))
+            self.assertEqual(cat.listing()["items"][0]["modelLabel"], "Opus 5.6")
+        for bad in (None, [], 1, "", "unsafe\n", "a\x7fb", "a"*161, "token=fixture", "bad\u202eid"):
+            self.meta.update(model=bad)
+            self.index()
+            row = self.cat().listing()["items"][0]
+            self.assertEqual((row["model"], row["modelLabel"]), ("", ""))
+
+    def test_set_model_authoritative_lookup_and_guards(self):
+        scripts = {key:(ROOT/"remote"/file).read_text(encoding="utf8")
+                   for key,file in (("ui","window.ps1"), ("host","interactive.ps1"))}
+        req = dict(action="set_model", id=self.sid, current=self.sid, model="custom-model-alpha",
+                   expectedHost="WORKSTATION-A", sessionSource="claude-official",
+                   modelLabel="client override", modelSection="main", text="should not cross")
+        cat = r.Catalog(self.idx, self.projects, "claude-official")
+        def invoke(**override):
+            return r.handle_request(req | override, scripts, {})
+        entry = dict(id=req["model"], label="Alpha Model", section="overflow", source="catalog")
+        with patch.dict(os.environ, COMPUTERNAME="WORKSTATION-A", LOCALAPPDATA=str(self.idx)), \
+             patch.object(r, "Catalog", return_value=cat), \
+             patch.object(r, "load_model_catalog", return_value=[entry]) as load, \
+             patch.object(r, "running_desktop_version", return_value="20.3155.2") as version, \
+             patch.object(r, "agent_states", return_value={self.cli:"busy"}) as states, \
+             patch.object(r.subprocess, "CREATE_NO_WINDOW", 0, create=True), \
+             patch.object(r.subprocess, "run") as run:
+            for bad in ("unknown", {}, "", None, "custom-model-alpha "):
+                self.assertEqual(invoke(model=bad)["error"], "invalid_model")
+            self.assertEqual(invoke(current="other")["error"], "changed")
+            self.assertEqual(invoke(id="bad", current="bad")["error"], "changed")
+            self.assertEqual(invoke(sessionSource="auto")["error"], "invalid_source")
+            self.assertEqual(invoke(expectedHost="")["error"], "host_unpinned")
+            version.assert_not_called()
+            self.assertEqual(invoke(allowedVersions=["20.1"])["error"], "version_unsupported")
+            self.assertEqual(invoke()["error"], "not_idle")
+            run.assert_not_called()
+            states.return_value = {self.cli:"idle"}
+            run.return_value.stdout = b'{"switched":true}'
+            self.assertTrue(invoke()["switched"])
+            load.assert_called_with(cat.source, cat.records)
+            wire = json.loads(run.call_args.kwargs["input"])
+            data = wire["input"]
+            self.assertEqual((data["model"], data["modelLabel"], data["modelSection"]),
+                             (entry["id"], entry["label"], entry["section"]))
+            self.assertNotIn("text", data)
+            self.assertNotIn("$final.invoke.Invoke()", wire["script"])
+            self.assertIn("throw 'no commit'", wire["script"])
+            load.return_value = r.model_entries([{"model":req["model"]}], "observed")
+            self.assertTrue(invoke()["switched"])
+            self.assertEqual(run.call_count, 2)
+
+    def test_window_script_budget(self):
+        source = (ROOT/"remote"/"window.ps1").read_text(encoding="utf8")
+        bridge = (ROOT/"remote"/"interactive.ps1").read_text(encoding="utf8")
+        loader = bridge.split("$loader = @'\n",1)[1].split("\n'@",1)[0]
+        stripped = "\n".join(line.strip() for line in source.splitlines() if not line.lstrip().startswith("#"))
+        for script in (stripped, stripped.replace("$final.invoke.Invoke()", "throw 'no commit'")):
+            script = script.replace("__PIPE__", "KClaude-UI-0123456789abcdef0123456789abcdef")
+            packed = base64.b64encode(gzip.compress(script.encode(), compresslevel=6)).decode()
+            command = base64.b64encode(loader.replace("__PAYLOAD__", packed).encode("utf-16-le"))
+            self.assertLess(len(script.encode("utf-16-le"))//2, 21000)
+            self.assertLess(len(command), 28000)
+
     def test_reject_wrong_owner(self):
         self.file.write_bytes(self.line("other",str(uuid.uuid4()))*58)
         page=self.cat().page(self.sid)
@@ -173,7 +242,15 @@ class TestReader(unittest.TestCase):
             call.assert_not_called()
     def test_no_unconfirmed_send_route(self):
         source=(ROOT/"remote"/"window.ps1").read_text(encoding="utf-8")
-        invokes=[x.strip().split(".")[0] for x in source.splitlines() if ".Invoke()" in x]
+        before, menu = source.split("function Switch-Model(", 1)
+        menu, after = menu.split("function Links {", 1)
+        self.assertNotIn("$final", menu)
+        self.assertNotIn("SetValue", menu)
+        self.assertEqual(menu.count(".Invoke()"), 2)
+        self.assertEqual(menu.count("$p.Invoke()"), 2)
+        self.assertIn("Find-ModelOption $targetLabel", menu)
+        self.assertIn("[Windows.Automation.ControlType]::MenuItem", before)
+        invokes=[x.strip().split(".")[0] for x in (before+after).splitlines() if ".Invoke()" in x]
         self.assertEqual(invokes,["$it","$go[0]","$final"])
         self.assertEqual(source.count("$final.invoke.Invoke()"),1)
         self.assertIn("$req.decision -cne 'confirm-original-send-v1'",source)
@@ -241,6 +318,111 @@ class TestHostProtocol(unittest.TestCase):
 
     def request(self, action, **fields):
         return r.handle_request(dict(action=action, **fields), {}, self.flows)
+
+    def write_model_file(self, source, name, data):
+        env, folder = r.SOURCES[source]
+        path = Path(os.environ[env])/folder/name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(data), encoding="utf8")
+        return path
+
+    @staticmethod
+    def catalog_document(*models):
+        return {"surfaces":{"cc":{"model_selector_config":[{"models":models}]}}}
+
+    def test_config_models_are_whitelisted_and_isolated(self):
+        source = "claude-3p"
+        self.session(source, cliSessionId=str(uuid.uuid4()), model="custom-model-alpha", effort="XHIGH")
+        self.write_model_file(source, "configLibrary/_meta.json", {"appliedId":"active-1"})
+        self.write_model_file(source, "configLibrary/active-1.json", dict(
+            inferenceGatewayApiKey="fixture-value", inferenceGatewayBaseUrl="https://example.invalid",
+            inferenceGatewayAuthScheme="synthetic-scheme", inferenceModels=[
+                dict(name="custom-model-alpha", labelOverride=" Alpha Model ", anthropicFamilyTier="Opus",
+                     maxEffort="high", extra="private-field"),
+                dict(name="custom-model-alpha"), dict(name="token=fixture"), dict(name="unsafe\n"),
+                dict(name="bad\u202eid"), dict(name=42), None]))
+        reply = self.request("list", sessionSource=source)
+        self.assertEqual(reply["models"], [dict(id="custom-model-alpha", label="Alpha Model",
+                         family="opus", section="main", effort="effort", source="config")])
+        self.assertEqual(reply["items"][0]["modelLabel"], "Alpha Model")
+        self.assertEqual(reply["items"][0]["effort"], "xhigh")
+        for sensitive in ("fixture", "example.invalid", "synthetic-scheme", "private-field", "inferenceGateway"):
+            self.assertNotIn(sensitive, json.dumps(reply))
+        self.assertEqual(self.request("doctor", sessionSource=source)["modelCount"], 1)
+        self.assertEqual(self.request("list", sessionSource="claude-official")["models"], [])
+
+    def test_model_path_escape_and_size(self):
+        source = "claude-3p"
+        data = {"inferenceModels":[{"name":"custom-model-alpha"}]}
+        outside = self.write_model_file(source, "outside.json", data)
+        for invalid in ("../outside", "..", ".hidden", "a..b", "dir/file", "dir\\file", "x"*129, 5):
+            self.write_model_file(source, "configLibrary/_meta.json", {"appliedId":invalid})
+            with patch.object(r, "model_json", wraps=r.model_json) as reads:
+                self.assertEqual(r.load_model_catalog(source, {}), [])
+                self.assertEqual([c.args[2] for c in reads.call_args_list], ["_meta.json","published.json","catalog.json"])
+        meta = self.write_model_file(source, "configLibrary/_meta.json", {"appliedId":"active"})
+        path = meta.parent/"active.json"
+        try:
+            path.symlink_to(outside)
+        except OSError:  # Windows without symlink privilege
+            path.write_bytes(outside.read_bytes())
+            resolve = Path.resolve
+            with patch.object(Path, "resolve", lambda p, **kw: outside if p == path else resolve(p, **kw)):
+                self.assertEqual(r.load_model_catalog(source, {}), [])
+        else:
+            self.assertEqual(r.load_model_catalog(source, {}), [])
+        path.unlink()
+        path.write_bytes(outside.read_bytes()+b" "*(2<<20))
+        self.assertEqual(r.load_model_catalog(source, {}), [])
+        path.write_bytes(outside.read_bytes().ljust(2<<20))
+        self.assertEqual(len(r.load_model_catalog(source, {})), 1)
+
+    def test_model_catalog_rejects_redirected_directory(self):
+        source = "claude-official"
+        doc = self.catalog_document({"id":"custom-model-alpha"})
+        file = self.write_model_file(source, "model-catalog/catalog.json", doc)
+        outside = self.root / "outside" / file.name
+        outside.parent.mkdir()
+        outside.write_bytes(file.read_bytes())
+        resolve = Path.resolve
+        def redirected(path, **kw):
+            if path == file or path == file.parent:
+                return outside if path == file else outside.parent
+            return resolve(path, **kw)
+        with patch.object(Path, "resolve", redirected):
+            self.assertEqual(r.load_model_catalog(source, {}), [])
+        file.write_bytes(outside.read_bytes()+b" "*(2<<20))
+        self.assertEqual(r.load_model_catalog(source, {}), [])
+
+    def test_published_catalog_and_fallback(self):
+        source = "claude-official"
+        document = self.catalog_document(dict(id="claude-opus-5-6",name="Opus 5.6",short_name="OPUS",
+                                              thinking={"type":"effort"}),
+                                         dict(id="claude-haiku-5",section="overflow",thinking=False))
+        envelope = {"documentBytes":base64.b64encode(json.dumps(document).encode()).decode()}
+        path = self.write_model_file(source, "model-catalog/published.json", envelope)
+        models = self.request("list", sessionSource=source)["models"]
+        self.assertEqual(models, [
+            dict(id="claude-opus-5-6",label="Opus 5.6",family="opus",section="main",effort="effort",source="catalog"),
+            dict(id="claude-haiku-5",label="Haiku 5",family="",section="overflow",effort="none",source="catalog")])
+        self.assertEqual(self.request("doctor", sessionSource=source)["modelCount"], 2)
+        self.assertEqual(r.load_model_catalog("claude-3p", {}), [])
+        path.write_text('{"documentBytes":"!"}',encoding="utf8")
+        for key in r.SOURCES:
+            self.write_model_file(key, "model-catalog/catalog.json", document)
+            self.assertEqual(r.load_model_catalog(key, {}), models)
+
+    def test_observed_models_order_limits_and_format(self):
+        records = [{"model":"claude-haiku-5", "createdAt":10}, {"model":"claude-opus-5-6", "lastActivityAt":20},
+                   {"model":"claude-haiku-5"}, {"model":"token=fixture"}]
+        models = r.load_model_catalog("claude-official", records)
+        self.assertEqual([(m["label"],m["source"]) for m in models], [("Opus 5.6","observed"),("Haiku 5","observed")])
+        for value, expected in (("claude-fable-5[1m]", "Fable 5 (1M)"), ("claude-opus-4-5-20251101","Opus 4.5"),
+                                ("claude-sonnet-5-20251101","Sonnet 5"), ("custom-model-alpha","custom-model-alpha")):
+            self.assertEqual(r.format_model_label(value),expected)
+        many = [dict(model=f"model-{i}") for i in range(90)]
+        self.assertEqual(len(r.load_model_catalog("claude-official", many)),64)
+        self.assertEqual(r.load_model_catalog("claude-3p", many),[])
 
     def test_expected_host_match_and_mismatch(self):
         self.assertEqual(self.request("list", expectedHost="workstation-a")["host"], "WORKSTATION-A")
@@ -332,13 +514,15 @@ class TestHostProtocol(unittest.TestCase):
         for source in ("auto", *r.SOURCES):
             with patch.object(r, "Catalog", wraps=r.Catalog) as build:
                 reply = self.request("list", sessionSource=source)
-            self.assertEqual(reply["sources"], {"claude-3p": {"exists": True, "count": 1},
-                                                 "claude-official": {"exists": True, "count": 2}})
-            self.assertEqual(build.call_count, 2)
+            expected = {"claude-3p": {"exists": True, "count": 1},
+                        "claude-official": {"exists": True, "count": 2}}
             if source != "auto":
                 self.assertEqual(reply["source"], source)
-                for call in build.call_args_list:
-                    self.assertEqual(call.args[1] is None, call.args[2] != source)
+                expected = {source: expected[source]}
+            self.assertEqual(reply["sources"], expected)
+            self.assertEqual([call.args[2] for call in build.call_args_list], list(expected))
+            self.assertTrue(all(call.args[1] is not None for call in build.call_args_list))
+            self.assertEqual(self.request("doctor", sessionSource=source)["sources"], expected)
 
     def test_official_session_without_jsonl_handled_safely(self):
         for metadata in ({}, {"entrypoint":"claude-desktop","cliSessionId":None},
