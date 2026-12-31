@@ -182,6 +182,13 @@ function Test-SelfReport($Report) {
         'model_unpinned_guidance','model_version_guidance') {
         Assert-Gate ($passed -ccontains $key) "Missing 2.1.0 assertion $key"
     }
+    $v210 = Get-Content -LiteralPath 'checks/release-2.1.0/self-test.json' -Raw -Encoding UTF8 | ConvertFrom-Json
+    $baseline210 = @(Get-TrueChecks $v210)
+    Assert-Gate ($baseline210.Count -eq 317 -and $v210.result -ceq 'ok' -and $v210.version -ceq '2.1.0') 'Unexpected 2.1.0 baseline'
+    foreach ($key in $baseline210 + @('model_direct_autocheck','model_lockscreen_hint','host_quick_trust_cancel',
+        'host_quick_trust_confirm','host_dialog_apply_doctor')) {
+        Assert-Gate ($passed -ccontains $key) "Missing 2.1.1 assertion $key"
+    }
     $hostChecks = @($passed | Where-Object { $_ -cmatch '^(host|ts)_' })
     foreach ($key in 'host_reject_proxy_option','host_reject_help_option','host_reject_newline','host_reject_invalid_port',
         'host_ssh_end_of_options','host_ssh_security_options','host_profiles_roundtrip','host_ssh_config_literals',
@@ -259,7 +266,7 @@ try {
     $project = [xml](Get-Content -LiteralPath 'client/ClaudeTailDesk.csproj' -Raw -Encoding UTF8)
     Assert-Gate ($Version -cmatch '^[0-9]+\.[0-9]+\.[0-9]+$' -and
         $project.Project.PropertyGroup.Version -ceq $Version) 'Version must match ClaudeTailDesk.csproj'
-    Assert-Gate ([version]$Version -gt [version]'2.0.2') 'Historical releases are immutable'
+    Assert-Gate ([version]$Version -gt [version]'2.1.0') 'Historical releases are immutable'
     $webViewPackage = @($project.Project.ItemGroup.PackageReference | Where-Object Include -ceq 'Microsoft.Web.WebView2')
     Assert-Gate ($webViewPackage.Count -eq 1 -and $webViewPackage[0].Version -ceq '1.0.4443.33') 'Unexpected WebView2 package version'
     $outDir = Join-Path $root "checks\release-$Version"
@@ -288,7 +295,7 @@ try {
     $testLog = $suite -join [Environment]::NewLine
     Assert-Gate ($exitCode -eq 0 -and $testLog -match '(?m)^Ran (\d+) tests? in ' ) 'Python tests failed or were not discovered'
     $testCount = [int]$Matches[1]
-    Assert-Gate ($testCount -ge 80 -and $testLog.TrimEnd().EndsWith('OK')) 'Incomplete or skipped Python tests'
+    Assert-Gate ($testCount -ge 81 -and $testLog.TrimEnd().EndsWith('OK')) 'Incomplete or skipped Python tests'
     foreach ($name in 'test_listing_parent_and_spawn_kind','test_listing_ignores_untrusted_or_missing_parent',
         'test_listing_breaks_parent_cycles','test_listing_parent_does_not_leak_metadata_or_affect_guard',
         'test_listing_multilevel_real_shape_ignores_stale_start_chain',
@@ -307,7 +314,7 @@ try {
         'test_official_session_without_jsonl_handled_safely','test_doctor_readonly_report_and_redaction',
         'test_workspace_actions_enforce_expected_host','test_invalid_session_source_rejected',
         'test_receipt_paths_are_isolated_by_source','test_session_model_and_effort',
-        'test_set_model_authoritative_lookup_and_guards','test_window_script_budget',
+        'test_set_model_authoritative_lookup_and_guards','test_window_script_budget','test_default_desktop_versions',
         'test_config_models_are_whitelisted_and_isolated','test_model_path_escape_and_size',
         'test_model_catalog_rejects_redirected_directory','test_published_catalog_and_fallback',
         'test_observed_models_order_limits_and_format') {
@@ -326,9 +333,12 @@ try {
 
     & .\tests\host-guards.ps1 -OutDir $outDir | Out-Host
     $hostGuards = @(Read-Report 'host-guards.json')
-    Assert-Gate ($hostGuards.Count -ge 13 -and ($hostGuards.case | Sort-Object -Unique).Count -eq $hostGuards.Count) 'Missing host guard scenarios'
+    Assert-Gate ($hostGuards.Count -ge 20 -and ($hostGuards.case | Sort-Object -Unique).Count -eq $hostGuards.Count) 'Missing host guard scenarios'
     foreach ($code in 'host_unpinned','host','invalid_source','version_unsupported','invalid_versions','window_count','invalid_model') {
         Assert-Gate ($hostGuards.error -ccontains $code) "Missing host guard $code"
+    }
+    foreach ($case in 'bridge_pipe','bridge_label','bridge_stub','default_versions','session_none','session_unique','session_multiple') {
+        Assert-Gate ($hostGuards.case -ccontains $case) "Missing bridge guard $case"
     }
     foreach ($row in $hostGuards) {
         Assert-Gate ($null -ne $row.windowOperations -and $row.windowOperations -eq 0) 'Unexpected remote UI operation'

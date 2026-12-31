@@ -230,7 +230,7 @@ function Test-WindowRequest($request, [string]$computerName) {
 }
 function Test-WindowVersion($request, [string]$version) {
     $versions=$request.allowedVersions
-    if (!$versions -or !$versions.Count) { $versions=@('20.3155.2') }
+    if (!$versions -or !$versions.Count) { $versions=@('20.3155.2','20.10192.1') }
     if ($version -cnotmatch '\A[0-9]+(?:\.[0-9]+){1,3}\z') { $version='' }
     if ($version -cnotin $versions) { return @{error='version_unsupported';version=$version} }
 }

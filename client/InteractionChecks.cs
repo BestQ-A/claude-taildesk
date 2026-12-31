@@ -876,8 +876,33 @@ public partial class MainWindow
         Expect("model_overview",Descendants<TextBlock>(OverviewRows).Any(t=>t.Text=="模型："+current.ModelSummary));
         SetInspector(false);
         Expect("model_unchecked",ModelPicker.IsEnabled&&rows.Count(i=>i.Tag is ModelOption)==2&&
-            rows[0].IsChecked&&rows.All(i=>i.Tag==null||!i.IsEnabled)&&
-            rows.Any(i=>Equals(i.Header,"切换模型需先核对原窗口")&&!i.IsEnabled));
+            window==null&&CanPickModelDirect&&rows[0].IsChecked&&!rows[0].IsEnabled&&rows[1].IsEnabled&&
+            rows.Any(i=>Equals(i.Header,ModelHint(current))&&!i.IsEnabled&&ModelHint(current).Contains("自动核对")));
+        Draft.Text="本机草稿\r\n保留原文";
+        string directDraft=Draft.Text;
+        int beforePick=simulatedCalls.Count;
+        decisions.Enqueue("cancel");
+        await SwitchModelAsync(target);
+        bool cancelled=simulatedCalls.Skip(beforePick).SequenceEqual(["list","read","check"])&&
+            decisions.Count==0&&CanSwitchModel&&chosen?.Model==current.Model&&Draft.Text==directDraft;
+        window=null;
+        beforePick=simulatedCalls.Count;
+        decisions.Enqueue("set_model");
+        await SwitchModelAsync(target);
+        Expect("model_direct_autocheck",cancelled&&simulatedCalls.Skip(beforePick).SequenceEqual(
+            ["list","read","check","set_model","list"])&&chosen?.Model==target.Id&&Draft.Text==directDraft&&window==null);
+        demoSelections.Clear();
+        await LoadList();
+        window=SimulatedWindow();
+        window.Logon=true;
+        window.Composer=false;
+        Toggle();
+        Expect("model_lockscreen_hint",RemoteInfo.Text.Contains("已锁屏")&&ModelHint(chosen!).Contains("已锁屏")&&
+            !CanPickModelDirect&&!Rows()[1].IsEnabled&&Error("offscreen").Contains("托盘")&&Error("desktop_launch").Contains("未锁屏"));
+        window=null;
+        Draft.Text="";
+        Toggle();
+        rows=Rows();
         rows.Single(i=>Equals(i.Header,"立即核对原窗口")).RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
         rows=Rows();
         Expect("model_ready",CanSwitchModel&&window!.ModelButton.Contains(current.DisplayModel)&&

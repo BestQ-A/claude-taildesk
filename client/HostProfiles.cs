@@ -21,8 +21,11 @@ internal sealed record HostProfile(
     static readonly Regex VersionPattern = new(@"\A[0-9]+(\.[0-9]+){1,3}\z", RegexOptions.CultureInvariant);
     internal const string DefaultDesktopVersion = "20.3155.2";
 
+    internal static readonly string[] DefaultDesktopVersions = ["20.3155.2", "20.10192.1"];
+    internal static bool IsVersion(string? value) => value is not null && value.Length <= 40 && VersionPattern.IsMatch(value);
+
     [JsonIgnore] public string[] EffectiveVersions =>
-        AllowedDesktopVersions is { Length: > 0 } configured ? (string[])configured.Clone() : [DefaultDesktopVersion];
+        AllowedDesktopVersions is { Length: > 0 } configured ? (string[])configured.Clone() : (string[])DefaultDesktopVersions.Clone();
     [JsonIgnore] public string Destination => User is null ? SshTarget : User + "@" + SshTarget;
     [JsonIgnore] public string TransportLabel => Transport switch
     {
@@ -77,7 +80,7 @@ internal sealed record HostProfile(
             address.AddressFamily != AddressFamily.InterNetwork || address.ToString() != TailscaleIp))
             throw new ArgumentException("Tailscale IPv4 地址无效。");
         if (AllowedDesktopVersions is not null && (AllowedDesktopVersions.Length > 64 ||
-            AllowedDesktopVersions.Any(v => v is null || v.Length > 40 || !VersionPattern.IsMatch(v))))
+            AllowedDesktopVersions.Any(v => !IsVersion(v))))
             throw new ArgumentException("允许的桌面版本须为 2 至 4 段数字，每段用点分隔。");
     }
 

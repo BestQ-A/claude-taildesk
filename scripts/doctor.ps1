@@ -43,9 +43,8 @@ function Stop-Doctor([string]$Code) {
 }
 
 function Write-DoctorInput([IO.TextWriter]$Writer, [string]$Body) {
-    # Task.GetResult can emit VoidTaskResult to the PowerShell success stream.
-    # Only the health report may reach ConvertTo-Json.
-    [void]$Writer.WriteAsync($Body + [char]10).WaitAsync([timespan]::FromSeconds(12)).GetAwaiter().GetResult()
+    # Wait is available on .NET Framework too. Consume its Boolean so only the report reaches stdout.
+    if (!$Writer.WriteAsync($Body + [char]10).Wait(12000)) { throw [TimeoutException]::new() }
     $Writer.Close()
 }
 

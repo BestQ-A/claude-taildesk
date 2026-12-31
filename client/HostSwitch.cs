@@ -202,6 +202,53 @@ public partial class MainWindow
     HostProfiles SavedHosts(HostProfiles next)=>ephemeralHostIds.Count==0?next:
         next.With(next.Hosts.Where(h=>!ephemeralHostIds.Contains(h.Id)),next.DefaultHostId);
 
+    bool CanQuickTrustHost=>connected&&ActiveHost!=null&&!HostSwitchBlocked&&
+        !ephemeralHostIds.Contains(ActiveHost.Id)&&
+        WriteProtection is "host_unpinned" or "version_unsupported"&&
+        HostProfile.IsComputerName(bucket.ObservedHost);
+
+    async void EnableHostClick(object sender,RoutedEventArgs e)=>await TrustCurrentHostAsync();
+
+    async Task TrustCurrentHostAsync()
+    {
+        if(!CanQuickTrustHost||busy||modal)return;
+        var targetHost=ActiveHost!;
+        string pinName=string.IsNullOrEmpty(targetHost.ExpectedComputerName)?bucket.ObservedHost!:targetHost.ExpectedComputerName;
+        string version=actualVersion;
+        var nextVersions=targetHost.AllowedDesktopVersions;
+        if(!versionAllowed&&HostProfile.IsVersion(version)){
+            nextVersions=targetHost.EffectiveVersions.Append(version).Distinct(StringComparer.Ordinal).ToArray();
+            if(nextVersions.Length>64){
+                ShowAlert("已保存 64 个版本，请先在主机管理中移除不再使用的版本。");
+                return;
+            }
+        }
+        string body=$"远端电脑：{pinName}\nClaude Desktop 版本：{(HostProfile.IsVersion(version)?version:"未识别（保持默认安全列表）")}\n会话来源：{SourceLabel}";
+        if(!ConfirmAction("trust_host",null,body)||!CanQuickTrustHost||busy||ActiveHost!=targetHost||actualVersion!=version)return;
+
+        var updated=targetHost with{ExpectedComputerName=pinName,AllowedDesktopVersions=nextVersions};
+        try{
+            updated.Validate();
+            var nextProfiles=profiles.With(profiles.Hosts.Select(h=>h.Id==updated.Id?updated:h),profiles.DefaultHostId);
+            if(!testing&&!offline&&!sample)SavedHosts(nextProfiles).Save();
+            profiles=nextProfiles;
+        }catch(Exception ex) when(ex is IOException or UnauthorizedAccessException or ArgumentException){
+            ShowAlert("未能保存电脑与版本，请检查主机配置和目录写入权限。");
+            return;
+        }
+        // Both connections capture the profile used to encode requests. Keep the current draft bucket.
+        ActiveHost=updated;
+        api.Dispose();
+        api=new(updated);
+        workspaceApi.Dispose();
+        workspaceApi=new(updated);
+        versionAllowed=false;
+        window=null;
+        await Run("正在启用操作权限…",()=>LoadList());
+        if(connected&&ActiveHost==updated&&WriteProtection==null)
+            Notify($"已启用 {HostName} 操作，现在可以直接切换模型或发送消息。");
+    }
+
     async Task SwitchSessionSource(string targetSource)
     {
         if(targetSource is not ("auto" or "claude-3p" or "claude-official"))return;

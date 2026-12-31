@@ -1,5 +1,5 @@
 """Offline regressions for reader UI state, attempt identity and opt-in focus."""
-import gzip
+import base64
 import json
 import os
 import sys
@@ -154,9 +154,8 @@ class InteractionState(unittest.TestCase):
         body = "\n".join(s.strip() for s in source.splitlines() if not s.lstrip().startswith("#"))
         bridge = (test_reader.ROOT / "remote" / "interactive.ps1").read_text(encoding="utf-8")
         loader = bridge.split("$loader = @'\n", 1)[1].split("\n'@", 1)[0]
-        packed = gzip.compress(body.replace("__PIPE__", "a"*44).encode("utf8"))
-        encoded_loader_chars = (len(loader) + 4*((len(packed)+2)//3))*2*4//3 + 4
-        self.assertLess(encoded_loader_chars, 28000)
+        self.assertLess(len(body.replace("__PIPE__", "a"*46)), 21000)
+        self.assertLess(len(base64.b64encode(loader.replace("__BOOT__", "a"*43).encode("utf-16-le"))), 4000)
 
     def test_stage_rejects_commands_without_desktop(self):
         with patch.object(r, "agent_states", return_value={self.cli:"idle"}):

@@ -307,6 +307,8 @@
                 </DockPanel>
               </StackPanel>
               <StackPanel Grid.Column="1" Orientation="Horizontal">
+                <Button x:Name="EnableHost" Content="一键启用操作…" Style="{StaticResource Primary}" Visibility="Collapsed"
+                        Margin="0,0,7,0" Click="EnableHostClick" ToolTip="自动保存当前电脑与版本，无需手动进入主机管理"/>
                 <Button x:Name="Check" Content="核对原窗口" Click="CheckClick" Style="{StaticResource Primary}"
                         ToolTip="读取原窗口状态，不会切换或输入"/>
                 <Button x:Name="SelectRemote" Content="切换原会话…" Visibility="Collapsed" Style="{StaticResource Primary}" Margin="7,0,0,0" Click="SwitchClick"/>

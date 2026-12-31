@@ -234,14 +234,38 @@ public partial class MainWindow
         await InspectSession(all.Single(s=>s.Id==id));
         int start=simulatedCalls.Count;
         Press(Check);
-        Expect("model_unpinned_guidance",BuildModelMenu().Items.OfType<MenuItem>().Any(i=>i.IsEnabled&&Equals(i.Header,"前往主机管理固定计算机名…")));
+        var actions=BuildModelMenu().Items.OfType<MenuItem>().ToArray();
+        Expect("model_unpinned_guidance",actions[^1] is {IsEnabled:true,Header:"管理主机与 Tailscale…"}&&
+            actions[^2] is {IsEnabled:true,Tag:"quick_trust",Header:"一键启用此电脑操作…"}&&
+            actions.Where(i=>i.Tag is ModelOption).All(i=>!i.IsEnabled));
         Expect("host_unpinned_read_only",connected&&pageOk&&LocalText()=="draft B"&&WriteProtection=="host_unpinned"&&
             !CanControl(chosen!)&&window==null&&simulatedCalls.Skip(start).SequenceEqual(["list","read"])&&
             (await Request(new{action="check"})).Error=="host_unpinned");
+        var originalProfiles=profiles;
+        start=simulatedCalls.Count;
+        decisions.Enqueue("cancel");
+        actions[^2].RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
+        Expect("host_quick_trust_cancel",decisions.Count==0&&ReferenceEquals(profiles,originalProfiles)&&
+            ActiveHost==unpinned&&CanQuickTrustHost&&EnableHost.IsVisible&&EnableHost.IsEnabled&&
+            simulatedCalls.Count==start&&LocalText()=="draft B"&&WriteProtection=="host_unpinned");
+        await SwitchHost(unpinned with{AllowedDesktopVersions=["1.2.3"]});
+        await InspectSession(all.Single(s=>s.Id==id));
+        var observed=bucket.ObservedHost;
+        var previousApi=api;
+        start=simulatedCalls.Count;
+        decisions.Enqueue("trust_host");
+        Press(EnableHost);
+        Expect("host_quick_trust_confirm",decisions.Count==0&&simulatedCalls.Skip(start).SequenceEqual(["list"])&&
+            ActiveHost!.ExpectedComputerName==observed&&ActiveHost.AllowedDesktopVersions!.SequenceEqual(["1.2.3",actualVersion])&&
+            profiles.Resolve(second.Id)==ActiveHost&&!ReferenceEquals(previousApi,api)&&WriteProtection==null&&
+            !CanQuickTrustHost&&EnableHost.Visibility==Visibility.Collapsed&&LocalText()=="draft B"&&
+            !BuildModelMenu().Items.OfType<MenuItem>().Any(m=>Equals(m.Tag,"quick_trust")));
+        profiles=originalProfiles;
         await SwitchHost(second with{AllowedDesktopVersions=["1.2.3"]});
         await InspectSession(all.Single(s=>s.Id==id));
         var modelRows=BuildModelMenu().Items.OfType<MenuItem>().ToArray();
-        Expect("model_version_guidance",modelRows.Any(i=>i.IsEnabled&&Equals(i.Header,"在主机管理中配置允许版本…"))&&
+        Expect("model_version_guidance",CanQuickTrustHost&&EnableHost.IsVisible&&
+            modelRows[^1] is {IsEnabled:true,Header:"管理主机与 Tailscale…"}&&modelRows[^2] is {IsEnabled:true,Tag:"quick_trust"}&&
             modelRows.Any(i=>!i.IsEnabled&&i.Header.ToString()!.Contains("版本只读"))&&
             modelRows.Where(i=>i.Tag is ModelOption).All(i=>!i.IsEnabled));
         Expect("host_version_read_only",WriteProtection=="version_unsupported"&&Network.Text.Contains("版本只读")&&

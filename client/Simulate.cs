@@ -151,9 +151,11 @@ public partial class MainWindow
     Reply SimulatedWindow()=>new(){Current=fakeTarget,Composer=true,Version=HostProfile.DefaultDesktopVersion,
         ModelCallable=true,ModelButton="Model: "+all.FirstOrDefault(s=>s.Id==fakeTarget)?.DisplayModel,
         Callable=true,Enabled=fakeDraft!="",Blank=fakeDraft=="",Links=[..all.Where(s=>s.Online).Select(s=>s.Id)]};
-    bool SimulatedDecision(string action,Session target,string value)
+    bool SimulatedDecision(string action,Session? target,string value)
     {
-        if(!offline||target.Id!=chosen?.Id||decisions.Count==0)return false;
+        if(!offline||decisions.Count==0)return false;
+        if(action=="trust_host")return target==null&&decisions.Dequeue()==action;
+        if(target==null||target.Id!=chosen?.Id)return false;
         var decision=decisions.Dequeue();
         if(decision=="edit"){Draft.Text=value+"x";return true;}
         return decision==action;

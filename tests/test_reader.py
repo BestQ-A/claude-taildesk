@@ -1,5 +1,5 @@
 """No network, model calls or desktop interactions."""
-import base64, gzip, io, json, os, sys, tempfile, time, unittest, uuid
+import base64, io, json, os, sys, tempfile, time, unittest, uuid
 from pathlib import Path
 from unittest.mock import patch
 
@@ -93,11 +93,13 @@ class TestReader(unittest.TestCase):
         loader = bridge.split("$loader = @'\n",1)[1].split("\n'@",1)[0]
         stripped = "\n".join(line.strip() for line in source.splitlines() if not line.lstrip().startswith("#"))
         for script in (stripped, stripped.replace("$final.invoke.Invoke()", "throw 'no commit'")):
-            script = script.replace("__PIPE__", "KClaude-UI-0123456789abcdef0123456789abcdef")
-            packed = base64.b64encode(gzip.compress(script.encode(), compresslevel=6)).decode()
-            command = base64.b64encode(loader.replace("__PAYLOAD__", packed).encode("utf-16-le"))
+            tag = "KClaude-UI-0123456789abcdef0123456789abcdef"
+            script = script.replace("__PIPE__", tag + "-ui")
+            self.assertIn("__BOOT__", loader)
+            command = base64.b64encode(loader.replace("__BOOT__", tag).encode("utf-16-le"))
             self.assertLess(len(script.encode("utf-16-le"))//2, 21000)
-            self.assertLess(len(command), 28000)
+            self.assertLess(len(command), 4000)
+            self.assertLess(len(base64.b64encode(bridge.encode("utf-16-le"))), 28000)
 
     def test_reject_wrong_owner(self):
         self.file.write_bytes(self.line("other",str(uuid.uuid4()))*58)
@@ -608,6 +610,16 @@ class TestHostProtocol(unittest.TestCase):
                     self.assertEqual(self.request(action, **fields, allowedVersions=malformed)["error"],
                                      "invalid_versions")
             catalog.assert_not_called()
+
+    def test_default_desktop_versions(self):
+        self.assertEqual(r.DEFAULT_VERSIONS, ("20.3155.2", "20.10192.1"))
+        for version in r.DEFAULT_VERSIONS:
+            with patch.object(r, "running_desktop_version", return_value=version):
+                result = self.request("list")
+                self.assertTrue(result["writableDefault"] and result["allowedVersionMatch"])
+        with patch.object(r, "running_desktop_version", return_value="20.9999.0"):
+            result = self.request("check", expectedHost="WORKSTATION-A", sessionSource="claude-official")
+            self.assertEqual(result, dict(error="version_unsupported", version="20.9999.0"))
 
     def test_running_release_differs_from_installed_release(self):
         with patch.object(r, "running_desktop_version", return_value="20.1"), \

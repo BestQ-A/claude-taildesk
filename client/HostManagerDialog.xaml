@@ -245,6 +245,8 @@
               <WrapPanel Margin="0,7,0,0">
                 <Button x:Name="SaveButton" Content="保存" Style="{StaticResource HostMainButton}" Click="SaveProfile"/>
                 <Button x:Name="DoctorButton" Content="一键只读体检" Style="{StaticResource HostButton}" Click="RunDoctor"/>
+                <Button x:Name="ApplyDoctorButton" Content="一键应用体检结果并保存" Style="{StaticResource HostMainButton}"
+                        Visibility="Collapsed" Click="ApplyDoctor"/>
               </WrapPanel>
               <TextBlock x:Name="Feedback" AutomationProperties.LiveSetting="Polite" TextWrapping="Wrap"
                          Foreground="{StaticResource Accent}" Margin="0,4,0,0"/>

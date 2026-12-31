@@ -2,24 +2,17 @@
 # No pipe initialization, process discovery, desktop handles or UIA assemblies.
 $ErrorActionPreference='Stop'
 $source=Get-Content -Raw -Encoding UTF8 -LiteralPath "$PSScriptRoot/../remote/window.ps1"
-# Measure the same stripped script, gzip payload and Unicode wrapper as the bridge.
+# Measure the same stripped script, pipe payload and Unicode bootstrap as the bridge.
 $bridge=Get-Content -Raw -Encoding UTF8 -LiteralPath "$PSScriptRoot/../remote/interactive.ps1"
 $loader=($bridge -split '\$loader = @''\r?\n',2)[1] -split '\r?\n''@',2
-if (!$loader[0].Contains('__PAYLOAD__')) {throw 'Unexpected loader'}
+if (!$loader[0].Contains('__BOOT__')) {throw 'Unexpected loader'}
 $lines=$source -split '\r?\n' | Where-Object {!$_.TrimStart().StartsWith('#')} | ForEach-Object {$_.Trim()}
-$scriptText=($lines -join [char]10).TrimEnd([char]10).Replace('__PIPE__','KClaude-UI-0123456789abcdef0123456789abcdef')
+$tag='KClaude-UI-0123456789abcdef0123456789abcdef'
+$scriptText=($lines -join [char]10).TrimEnd([char]10).Replace('__PIPE__',$tag+'-ui')
 foreach ($mode in 'commit','set_model') {
     $text=if ($mode -eq 'commit') {$scriptText} else {$scriptText.Replace('$final.invoke.Invoke()', "throw 'no commit'")}
-    $buffer=[IO.MemoryStream]::new()
-    $gzip=[IO.Compression.GZipStream]::new($buffer,[IO.Compression.CompressionMode]::Compress,$true)
-    try {
-        $bytes=[Text.Encoding]::UTF8.GetBytes($text)
-        $gzip.Write($bytes,0,$bytes.Length)
-    } finally {$gzip.Dispose()}
-    $payload=[Convert]::ToBase64String($buffer.ToArray())
-    $buffer.Dispose()
-    $command=[Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($loader[0].Replace('__PAYLOAD__',$payload)))
-    if ($text.Length -ge 21000 -or $command.Length -ge 28000) {throw 'Script too large'}
+    $command=[Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($loader[0].Replace('__BOOT__',$tag)))
+    if ($text.Length -ge 21000 -or $command.Length -ge 4000) {throw 'Script too large'}
     "$mode script=$($text.Length) command=$($command.Length)"
 }
 

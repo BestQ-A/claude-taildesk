@@ -223,6 +223,24 @@ internal static class HostModelChecks
         check("host_dialog_drops_stale_doctor", guarded.DoctorCards.Children.Count == 0 &&
             guarded.ProfileName.Text == "GPU-Node-B" && guarded.DoctorButton.IsEnabled);
         guarded.Close();
+
+        var apply = new HostManagerDialog(new HostProfiles([unpinned]), Doctor, () => Task.FromResult(status), status);
+        var report = SampleReport(unpinned) with { ComputerName="WORKSTATION-A", RunningVersion="20.9999.0", AllowedVersionMatch=false };
+        apply.SetDoctorResult(unpinned, report);
+        bool offered = apply.ApplyDoctorButton.Visibility == Visibility.Visible;
+        apply.Target.Text = "changed.example.invalid";
+        Click(apply.ApplyDoctorButton);
+        bool invalidated = apply.ApplyDoctorButton.Visibility == Visibility.Collapsed && !apply.Changed;
+        apply.Target.Text = unpinned.SshTarget;
+        apply.SetDoctorResult(unpinned, report);
+        Click(apply.ApplyDoctorButton);
+        string[] expected = ["20.3155.2","20.10192.1","20.9999.0"];
+        check("host_dialog_apply_doctor", offered && invalidated && apply.Changed &&
+            apply.ExpectedHost.Text == report.ComputerName && apply.Versions.Text == string.Join(", ", expected) &&
+            apply.Profiles.Resolve(host.Id) is { } updated && updated.ExpectedComputerName == report.ComputerName &&
+            updated.EffectiveVersions.SequenceEqual(expected) && apply.ApplyDoctorButton.Visibility == Visibility.Collapsed &&
+            apply.Feedback.Text == "已自动应用体检结果并保存。");
+        apply.Close();
     }
 
     static bool FitsViewport(FrameworkElement element, ScrollViewer viewport)

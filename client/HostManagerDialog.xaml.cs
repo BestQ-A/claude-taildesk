@@ -20,6 +20,7 @@ public partial class HostManagerDialog : Window
     readonly Func<Task<TailscaleStatus>> discover;
     TailscaleStatus? status;
     HostProfile? editing;
+    HostDoctorReport? lastDoctor;
     int formGeneration;
     bool restoring, populating, closed;
 
@@ -263,7 +264,7 @@ public partial class HostManagerDialog : Window
         Profiles = Profiles.With(hosts, Profiles.DefaultHostId);
         Changed = true;
         SetHostList(profile.Id);
-        Feedback.Text = $"已保存 {profile.DisplayName} 的配置。";
+        Feedback.Text = sender == ApplyDoctorButton ? "已自动应用体检结果并保存。" : $"已保存 {profile.DisplayName} 的配置。";
     }
 
     async void RefreshPeers(object sender, RoutedEventArgs e) => await RefreshAsync();
@@ -312,8 +313,24 @@ public partial class HostManagerDialog : Window
         finally { if (!closed && generation == formGeneration) DoctorButton.IsEnabled = true; }
     }
 
+    void ApplyDoctor(object sender, RoutedEventArgs e)
+    {
+        // Editing either field invalidates the report, so keep this snapshot for both updates.
+        if (lastDoctor is not { } report || ApplyDoctorButton.Visibility != Visibility.Visible) return;
+        ExpectedHost.Text = report.ComputerName;
+        if (HostProfile.IsVersion(report.RunningVersion))
+        {
+            var versions = string.IsNullOrWhiteSpace(Versions.Text) ? HostProfile.DefaultDesktopVersions :
+                Versions.Text.Split([',', '，'], StringSplitOptions.TrimEntries);
+            Versions.Text = string.Join(", ", versions.Append(report.RunningVersion).Distinct(StringComparer.Ordinal));
+        }
+        SaveProfile(sender, e);
+    }
+
     void ClearDoctor()
     {
+        lastDoctor = null;
+        ApplyDoctorButton.Visibility = Visibility.Collapsed;
         DoctorCards.Children.Clear();
         DoctorCards.Visibility = Visibility.Collapsed;
         Repair.Visibility = Visibility.Collapsed;
@@ -323,6 +340,13 @@ public partial class HostManagerDialog : Window
     internal void SetDoctorResult(HostProfile profile, HostDoctorReport result)
     {
         ClearDoctor();
+        if (result.Error == null && HostProfile.IsComputerName(result.ComputerName) &&
+            (string.IsNullOrEmpty(profile.ExpectedComputerName) || result.ExpectedHostMatch != true ||
+             (!result.AllowedVersionMatch && HostProfile.IsVersion(result.RunningVersion))))
+        {
+            lastDoctor = result;
+            ApplyDoctorButton.Visibility = Visibility.Visible;
+        }
         Feedback.Text = $"{profile.DisplayName} · {profile.TransportLabel} · " +
             (result.Error is null ? "只读体检完成" : "只读体检未通过");
         string Count(string id)

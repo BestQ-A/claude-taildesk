@@ -25,7 +25,7 @@ MAX_LINE = 8 << 20
 MAX_PAGE = 8 << 20
 MAX_TEXT = 32000
 QUIET_SECONDS = 120
-DEFAULT_VERSIONS = ("20.3155.2",)
+DEFAULT_VERSIONS = ("20.3155.2", "20.10192.1")
 VERSION = re.compile(r"[0-9]+(?:\.[0-9]+){1,3}")
 SOURCES = {
     "claude-3p": ("LOCALAPPDATA", "Claude-3p"),
@@ -1254,7 +1254,7 @@ def desktop(catalog, req, scripts, expected=None):
     message=json.dumps({"input":data,"script":script},ensure_ascii=True).encode("ascii")
     try:
         completed=subprocess.run(["pwsh.exe","-NoProfile","-NonInteractive","-NoLogo","-EncodedCommand",encoded],
-            input=message,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,timeout=52,creationflags=subprocess.CREATE_NO_WINDOW)
+            input=message,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,timeout=60,creationflags=subprocess.CREATE_NO_WINDOW)
         result=json.loads(completed.stdout)
         if result.get("current") and result["current"] not in catalog.records:
             return dict(error="changed")

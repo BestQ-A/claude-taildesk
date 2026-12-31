@@ -16,7 +16,7 @@ public partial class MainWindow
         "unreachable"=>$"暂时连不上 {HostName}，请检查两台电脑的网络或 Tailscale 连接后重试。",
         "host_key"=>$"{HostName} 的 SSH 主机密钥核验未通过，请先在可信渠道核对指纹。",
         "python_missing"=>$"{HostName} 无法启动 Python 3，请检查远端安装和 PATH。",
-        "host_unpinned"=>$"{HostName} 未固定计算机名，仅可阅读。请先在主机管理中核实并保存。",
+        "host_unpinned"=>$"{HostName} 尚未确认电脑名称，仅可阅读。",
         "invalid_source"=>"会话来源未核实，仅可阅读。",
         "version_unsupported"=>$"{HostName} · Claude Desktop {actualVersion} 未经验证，仅可阅读。",
         "connection"=>"SSH 连接中断，请重新连接。窗口操作不会自动重试。",
@@ -40,7 +40,9 @@ public partial class MainWindow
         "secret"=>"草稿疑似含凭据，未放入原窗口。请检查后再操作。",
         "text"=>"仅支持普通文本，请检查长度、首尾空白和命令前缀。",
         "ambiguous"=>"没有唯一匹配的会话链接，已停止。",
-        "window_count" or "offscreen"=>"未找到唯一且可见的 Claude Desktop 原窗口。",
+        "window_count" or "offscreen"=>"未找到唯一可见的 Claude Desktop 窗口（可能已最小化到托盘、未打开或打开了多个窗口）。",
+        "desktop_launch" or "desktop_setup" or "desktop_register" or "desktop_ui" or "desktop"=>
+            $"无法连接到 {HostName} 的桌面窗口，请确认 {HostName} 已登录桌面且未锁屏。",
         _=>"操作结果未确认，请核对原会话，避免重复提交。"
     };
 
@@ -155,13 +157,20 @@ public partial class MainWindow
     bool CanSwitchModel=>chosen is Session item&&CanControl(item)&&WindowAllowed(item)&&
         window is {Blank:true,ModelCallable:true}&&window.Current==item.Id&&!staged.ContainsKey(item.Id);
 
+    bool CanPickModelDirect=>chosen is Session item&&CanControl(item)&&!staged.ContainsKey(item.Id)&&
+        (window==null||CanSwitchModel);
+
+    string LockedDesktopHint=>$"{HostName} 当前已锁屏或远程桌面已断开，请先解锁 {HostName} 桌面后再操作。";
+
     string ModelHint(Session item)
     {
+        if(window is {Logon:true,Composer:false})return LockedDesktopHint;
         if(CanSwitchModel)return "点击模型后将先请你确认，再通过原窗口切换（不发送消息）";
         if(WriteProtection=="version_unsupported")return $"当前 {HostName} 运行 Claude Desktop {actualVersion}（版本只读）";
         string reason=ReadOnlyReason(item);
         if(reason!="")return reason;
-        if(window==null)return "切换模型需先核对原窗口";
+        if(window==null)return staged.ContainsKey(item.Id)?"请先核对之前放入的草稿。":
+            "点击模型后将自动核对原窗口并请你确认切换（不发送消息）";
         if(window.Current!=item.Id)return "原窗口正在查看其他会话，请先切换原会话";
         if(!window.Blank||staged.ContainsKey(item.Id))return "原窗口输入框已有内容，请先撤回或发送后再切换模型";
         if(!window.ModelCallable)return "未在原窗口找到唯一的模型选择控件，暂不可切换";
@@ -178,11 +187,11 @@ public partial class MainWindow
     {
         var menu=new ContextMenu{PlacementTarget=ModelPicker,Placement=PlacementMode.Top};
         if(chosen is not Session item)return menu;
-        bool canSwitch=CanSwitchModel;
+        bool canPick=CanPickModelDirect;
         void AddOption(ItemsControl parent,ModelOption opt){
             bool current=string.Equals(opt.Id,item.Model,StringComparison.Ordinal);
             var row=new MenuItem{Header=opt.Label.Replace("_","__"),ToolTip=opt.Id,Tag=opt,IsChecked=current,
-                IsEnabled=canSwitch&&!current};
+                IsEnabled=canPick&&!current};
             row.Click+=async (_,_)=>{
                 if(ReferenceEquals(chosen,item))await SwitchModelAsync(opt);
             };
@@ -204,7 +213,14 @@ public partial class MainWindow
         menu.Items.Add(new Separator());
         menu.Items.Add(new MenuItem{Header=ModelHint(item),IsEnabled=false});
         if(WriteProtection is "version_unsupported" or "host_unpinned"){
-            var manage=new MenuItem{Header=WriteProtection=="host_unpinned"?"前往主机管理固定计算机名…":"在主机管理中配置允许版本…"};
+            if(CanQuickTrustHost){
+                var enable=new MenuItem{Header="一键启用此电脑操作…",Tag="quick_trust"};
+                enable.Click+=async (_,_)=>{
+                    if(ReferenceEquals(chosen,item))await TrustCurrentHostAsync();
+                };
+                menu.Items.Add(enable);
+            }
+            var manage=new MenuItem{Header="管理主机与 Tailscale…",IsEnabled=!HostSwitchBlocked};
             manage.Click+=async (_,_)=>await ManageHosts(false);
             menu.Items.Add(manage);
         }else if(window==null&&ReadOnlyReason(item)==""){
@@ -217,8 +233,19 @@ public partial class MainWindow
 
     async Task SwitchModelAsync(ModelOption targetOption)
     {
-        if(chosen is not Session target)return;
+        if(busy||modal||chosen is not Session target||!CanPickModelDirect||
+           targetOption.Id==target.Model||!availableModels.Contains(targetOption))return;
         string id=target.Id;
+        if(window==null){
+            await CheckSessionAsync(id);
+            if(closed||chosen?.Id!=id)return;
+            if(chosen.Model==targetOption.Id){Notify($"当前已是 {targetOption.Label}");return;}
+            if(!CanSwitchModel){
+                if(alert=="")ShowAlert(ModelHint(chosen));
+                return;
+            }
+            target=chosen;
+        }
         var snapshot=window;
         bool Allowed()=>!busy&&!modal&&chosen?.Id==id&&chosen.Model==target.Model&&ReferenceEquals(window,snapshot)&&
             CanSwitchModel&&targetOption.Id!=target.Model&&availableModels.Contains(targetOption);
@@ -244,6 +271,9 @@ public partial class MainWindow
 
     void UpdateComposer()
     {
+        bool enableHost=CanQuickTrustHost&&chosen!=null;
+        EnableHost.Visibility=ShowIf(enableHost);
+        EnableHost.IsEnabled=enableHost&&!busy&&!modal;
         ModelPicker.Visibility=ShowIf(chosen!=null);
         ModelPicker.IsEnabled=chosen!=null&&!busy&&!modal;
         if(chosen is not Session target)return;
@@ -276,8 +306,8 @@ public partial class MainWindow
         LocalHint.Text=has?"远端草稿仍需核对":"仅保存在本机内存";
         LocalIcon.ToolTip=LocalHint.Text;
         ExitMode.Visibility=ShowIf(armed);ExitMode.IsEnabled=!busy;
-        Check.Style=(Style)FindResource(armed||reason!=""?"Quiet":"Primary");
-        Check.Content=reason!=""?"刷新状态":armed?"重新核对":"核对原窗口";
+        Check.Style=(Style)FindResource(enableHost||armed||reason!=""?"Quiet":"Primary");
+        Check.Content=enableHost||reason!=""?"刷新状态":armed?"重新核对":"核对原窗口";
         Check.ToolTip=reason!=""?"刷新会话状态与最新记录，不操作原窗口":$"读取 {HostName} 窗口状态，不切换或输入";
         Check.IsEnabled=!busy&&connected&&Listed;
         void Option(Button button,bool show,bool allowed=true){
@@ -310,6 +340,7 @@ public partial class MainWindow
             if(armed&&window!.Logon&&!warn&&!refocus)help+="  ·  锁屏可能延迟";
         }
         if(validation!=""&&!restore){help=validation;warn=true;}
+        if(window is {Logon:true,Composer:false}){help=LockedDesktopHint;warn=true;}
         RemoteInfo.Text=help;
         RemoteInfo.Foreground=Ink(warn?"#96521D":"#566E6A");
         RemoteInfo.Visibility=ShowIf(help!="");
@@ -320,14 +351,15 @@ public partial class MainWindow
     {
         if(chosen is not Session target || busy || !Listed)return;
         if(ReadOnlyReason(target)!=""){await Run("正在刷新状态…",()=>Refresh());return;}
-        await Run("正在核对原会话和窗口…",async()=>{
-            window=null;
-            if(!await LoadList()||chosen?.Id!=target.Id||!Listed)return;
-            await Page(false,poll:true);
-            if(chosen==null||!CanControl(chosen))return;
-            await CheckWindow();
-        },true);
+        await CheckSessionAsync(target.Id);
     }
+    Task CheckSessionAsync(string id)=>Run("正在核对原会话和窗口…",async()=>{
+        window=null;
+        if(!await LoadList()||chosen?.Id!=id||!Listed)return;
+        await Page(false,poll:true);
+        if(chosen?.Id!=id||!CanControl(chosen))return;
+        await CheckWindow();
+    },remote:true);
     async Task CheckWindow()
     {
         var r=await Request(new{action="check"});
